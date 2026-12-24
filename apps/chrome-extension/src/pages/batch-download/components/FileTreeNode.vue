@@ -10,6 +10,7 @@ export interface FileNode {
   progress?: number
   error?: string
   tabId?: number
+  unsupportedType?: string
 }
 
 export interface FolderNode {

@@ -20,6 +20,8 @@ import type {
 } from './components/FileTreeNode.vue'
 import { fs, configure } from '@zip.js/zip.js'
 import { cn, safeNormalizeFileName } from '@/lib/utils'
+import type { WikiNode } from '@/lib/wiki'
+import { getZipEntries, type ExtractionResult } from './zip-entries'
 
 configure({ useWebWorkers: false })
 
@@ -37,6 +39,61 @@ const selectedNodeId = ref<string>('root')
 
 // Manual Capture State
 const manualCaptureActive = ref(false)
+const autoWikiDownload = ref(false)
+
+const wikiNodeToTree = (node: WikiNode, origin: string): FolderNode => {
+  const seen = new Set<string>()
+  const nameOf = (title: string) =>
+    safeNormalizeFileName(title.slice(0, 100)) || 'doc'
+  const file = (item: WikiNode, name: string): FileNode => {
+    if (
+      !item ||
+      !/^[\w-]+$/.test(item.token) ||
+      typeof item.title !== 'string' ||
+      !Array.isArray(item.children)
+    ) {
+      throw new Error('Invalid Wiki node')
+    }
+    if (seen.has(item.token)) throw new Error('Repeated Wiki node')
+    seen.add(item.token)
+    return {
+      id: `${item.token}:file`,
+      name,
+      type: 'file',
+      url: `${origin}/wiki/${item.token}`,
+      status: 'pending',
+      ...(item.objType && item.objType !== 'docx' && item.objType !== '22'
+        ? { unsupportedType: item.objType }
+        : {}),
+    }
+  }
+  const folder = (item: WikiNode, name: string): FolderNode => {
+    if (!Array.isArray(item.children)) throw new Error('Invalid Wiki children')
+    const ownFile = file(item, name)
+    const names = new Set([name])
+    const children = item.children.map(child => {
+      if (
+        !child ||
+        typeof child.title !== 'string' ||
+        !Array.isArray(child.children)
+      ) {
+        throw new Error('Invalid Wiki child')
+      }
+      const base = nameOf(child.title)
+      let unique = base
+      for (let i = 2; names.has(unique); i++) unique = `${base} (${i})`
+      names.add(unique)
+      return child.children.length ? folder(child, unique) : file(child, unique)
+    })
+    return {
+      id: item.token,
+      name,
+      type: 'folder',
+      children: [ownFile, ...children],
+    }
+  }
+  return folder(node, nameOf(node.title))
+}
 
 // Export Status
 const exporting = ref(false)
@@ -98,9 +155,36 @@ onMounted(async () => {
     if (captureActive !== undefined) {
       manualCaptureActive.value = captureActive
     }
+    const requestId = new URLSearchParams(location.search).get('wikiRequestId')
+    if (requestId) {
+      const key = `wiki_download_${requestId}`
+      const request = (await chrome.storage.session.get(key))[key] as
+        | { origin: string; tree: WikiNode }
+        | undefined
+      await chrome.storage.session.remove(key)
+      if (!request) throw new Error('Wiki download request expired')
+      const origin = new URL(request.origin)
+      if (
+        origin.protocol !== 'https:' ||
+        !/\.(feishu\.cn|feishu\.net|larksuite\.com|feishu-pre\.net|larkoffice\.com|larkenterprise\.com)$/.test(
+          origin.hostname,
+        )
+      ) {
+        throw new Error('Invalid Wiki origin')
+      }
+      const wikiTree = wikiNodeToTree(request.tree, origin.origin)
+      autoWikiDownload.value = true
+      rootNode.value = {
+        id: 'root',
+        name: 'Root',
+        type: 'folder',
+        children: [wikiTree],
+      }
+      void startBatchDownload()
+    }
   } catch (err) {
     console.error('Failed to load storage data:', err)
-    addLog('Failed to load explorer structure from extension storage.', 'error')
+    addLog(err instanceof Error ? err.message : String(err), 'error')
   }
 
   // Register capture listener
@@ -115,6 +199,7 @@ onUnmounted(() => {
 watch(
   rootNode,
   async newTree => {
+    if (autoWikiDownload.value) return
     try {
       await chrome.storage.local.set({
         batch_download_tree: JSON.parse(JSON.stringify(newTree)),
@@ -145,6 +230,7 @@ watch(manualCaptureActive, async active => {
 
 // Handle captured documents from content script
 const handleCapturedDocument = (message: any) => {
+  if (autoWikiDownload.value) return
   if (message.type === 'CDC_CAPTURED_DOCUMENT') {
     const { url, title } = message
 
@@ -344,62 +430,6 @@ const hasStatuses = computed(() =>
   collectFileNodes(rootNode.value).some(f => f.status !== 'pending'),
 )
 
-// Recursive zip path mapping helper
-interface ExtractedFile {
-  path: string
-  content: ArrayBuffer | string
-  isBinary: boolean
-}
-
-interface ExtractionResult {
-  title: string
-  files: ExtractedFile[]
-}
-
-const getZipEntries = (
-  node: TreeNode,
-  parentPath: string,
-  downloadResults: Map<string, ExtractionResult>,
-): { zipPath: string; content: ArrayBuffer | string; isBinary: boolean }[] => {
-  const sanitizedName =
-    node.id === 'root' ? '' : safeNormalizeFileName(node.name)
-  const currentPath = parentPath
-    ? `${parentPath}/${sanitizedName}`
-    : sanitizedName
-
-  if (node.type === 'folder') {
-    return node.children.flatMap(child =>
-      getZipEntries(
-        child,
-        parentPath ? currentPath : node.id === 'root' ? '' : sanitizedName,
-        downloadResults,
-      ),
-    )
-  } else {
-    const result = downloadResults.get(node.id)
-    if (!result) return []
-
-    return result.files.map(file => {
-      let relativePath = file.path
-      if (file.path.endsWith('.md')) {
-        const nameWithExt = node.name.endsWith('.md')
-          ? node.name
-          : `${node.name}.md`
-        relativePath = safeNormalizeFileName(nameWithExt)
-      }
-
-      const zipPath = parentPath
-        ? `${parentPath}/${relativePath}`
-        : relativePath
-      return {
-        zipPath,
-        content: file.content,
-        isBinary: file.isBinary,
-      }
-    })
-  }
-}
-
 // Process a single file extraction
 const processFile = async (file: FileNode) => {
   let tabId: number | undefined
@@ -424,6 +454,11 @@ const processFile = async (file: FileNode) => {
   activeCancels.set(file.id, cancel)
 
   try {
+    if (autoWikiDownload.value && file.unsupportedType) {
+      throw new Error(
+        `Unsupported Wiki page type "${file.unsupportedType}"; only Docx pages can be converted`,
+      )
+    }
     // Step 1: Find or open tab/window
     const allTabs = await chrome.tabs.query({})
     const existingTab = allTabs.find(
@@ -485,7 +520,7 @@ const processFile = async (file: FileNode) => {
     const ready = await waitDocxReady(tabId!)
     if (!ready) {
       throw new Error(
-        'Feishu document compiler did not load in time. Please check your network.',
+        'This page is not a supported Docx document, or it did not finish loading.',
       )
     }
 
@@ -520,6 +555,25 @@ const processFile = async (file: FileNode) => {
     })
 
     const result = await promise
+    if (autoWikiDownload.value) {
+      const markdown = result.files.find(
+        item => item.path === `${result.title}.md`,
+      )
+      const assets = result.files.filter(item => item !== markdown)
+      if (markdown && typeof markdown.content === 'string') {
+        if (!markdown.content.trim() && assets.length === 0) {
+          result.files = []
+        } else {
+          let content = markdown.content
+          for (const asset of assets) {
+            const oldPath = asset.path
+            asset.path = `${file.id.split(':')[0]}/${oldPath}`
+            content = content.split(oldPath).join(asset.path)
+          }
+          markdown.content = content
+        }
+      }
+    }
     console.log(
       '[Diagnostic] batch-download.vue received result for:',
       file.name,
@@ -621,6 +675,10 @@ const packageZip = async () => {
   try {
     const zipFs = new fs.FS()
     const zipEntries = getZipEntries(rootNode.value, '', downloadResults.value)
+    if (zipEntries.length === 0) {
+      addLog('All pages are empty; there is nothing to export.', 'warn')
+      return
+    }
 
     for (const entry of zipEntries) {
       if (entry.isBinary) {
@@ -658,7 +716,9 @@ const packageZip = async () => {
     const url = URL.createObjectURL(zipBlob)
     const a = document.createElement('a')
     a.href = url
-    a.download = `CDC-Batch-Export-${new Date().toISOString().slice(0, 10)}.zip`
+    a.download = autoWikiDownload.value
+      ? `${safeNormalizeFileName(rootNode.value.children[0]?.name ?? 'Wiki')}.zip`
+      : `CDC-Batch-Export-${new Date().toISOString().slice(0, 10)}.zip`
     a.click()
     URL.revokeObjectURL(url)
 
