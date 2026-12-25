@@ -1,7 +1,220 @@
+/* Layout only. Components and theme come from the shared options-page UI. */
 #app {
-  width: 100%;
-  height: 100%;
+  min-height: 100vh;
+}
+
+.workbench-header {
   display: flex;
-  justify-content: center;
   align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 18px max(24px, calc((100vw - 1440px) / 2));
+  border-bottom: 1px solid var(--border);
+  background: var(--card);
+}
+
+.workbench-header > button {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.workbench {
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: 28px 24px;
+}
+
+.workflow-guide {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 24px;
+  margin: 0 0 24px;
+  padding: 0;
+  list-style: none;
+}
+
+.workflow-guide li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.step-number {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--card);
+  color: var(--muted-foreground);
+  font-weight: 650;
+}
+
+.step-number.current {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--primary-foreground);
+}
+
+.workbench-grid {
+  display: grid;
+  grid-template-columns: 380px minmax(0, 1fr);
+  align-items: start;
+  gap: 24px;
+}
+
+.workbench-panel {
+  min-width: 0;
+  background: var(--card);
+}
+
+.panel-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 24px;
+  border-bottom: 1px solid var(--border);
+}
+
+.workbench :is(summary, [role='treeitem']):focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 3px;
+}
+
+.advanced-options {
+  padding: 12px 0;
+  border-top: 1px solid var(--border);
+}
+
+.advanced-options summary {
+  cursor: pointer;
+  color: var(--muted-foreground);
+  font-weight: 500;
+}
+
+.review-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 620px;
+}
+
+.export-toolbar {
+  padding: 24px;
+  border-top: 1px solid var(--border);
+}
+
+.progress-track {
+  height: 6px;
+  margin-top: 12px;
+  overflow: hidden;
+  border-radius: 6px;
+  background: var(--muted);
+}
+
+.progress-track > div {
+  height: 100%;
+  background: var(--primary);
+  transition: width 200ms;
+}
+
+.workbench-logs {
+  overflow: hidden;
+}
+
+.workbench-logs > summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 16px 20px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.workbench-logs > summary::-webkit-details-marker {
+  display: none;
+}
+
+.workbench-logs[open] .logs-chevron {
+  transform: rotate(90deg);
+}
+
+.log-output {
+  max-height: 300px;
+  overflow-y: auto;
+  border-top: 1px solid var(--border);
+  padding: 16px 20px;
+  background: var(--background);
+  font-size: 12px;
+}
+
+.tree-actions {
+  display: flex;
+  visibility: hidden;
+}
+
+.group:hover > .tree-actions,
+.group:focus-within > .tree-actions {
+  visibility: visible;
+}
+
+@media (max-width: 1000px) {
+  .workbench-grid {
+    grid-template-columns: 340px minmax(0, 1fr);
+    gap: 16px;
+  }
+}
+
+@media (max-width: 860px) {
+  .workbench-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .review-panel {
+    min-height: 480px;
+  }
+
+  .workflow-guide {
+    gap: 12px;
+  }
+
+  .workflow-guide .step-description {
+    display: none;
+  }
+}
+
+@media (max-width: 480px) {
+  .workbench {
+    padding: 20px 12px;
+  }
+
+  .workbench-header {
+    padding: 16px 12px;
+  }
+
+  .workflow-guide li {
+    gap: 6px;
+    font-size: 12px;
+  }
+
+  .step-number {
+    width: 26px;
+    height: 26px;
+  }
+
+  .tree-actions {
+    visibility: visible;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workbench * {
+    transition: none !important;
+    animation: none !important;
+  }
 }

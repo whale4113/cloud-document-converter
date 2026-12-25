@@ -39,10 +39,12 @@ export type HierarchyNode = HierarchyFile | HierarchyFolder
 export interface WikiNode {
   token: string
   title: string
-  /** 1 = direct child of the walk root. */
+  /** 1 = a child of the input page, or a top-level page in space scope. */
   depth: number
   objType: number
 }
+
+export type WikiScope = 'subtree' | 'space'
 
 export interface WikiWalk {
   origin: string
@@ -50,6 +52,8 @@ export interface WikiWalk {
   rootTitle: string
   spaceId: string
   nodes: WikiNode[]
+  /** Older callers default to a page and its descendants. */
+  scope?: WikiScope
 }
 
 // ---------------------------------------------------------------------------
@@ -105,6 +109,7 @@ export type FetchJson = (url: string, signal?: AbortSignal) => Promise<unknown>
 
 export interface WalkOptions {
   fetchJson: FetchJson
+  scope?: WikiScope
   sleep?: (ms: number) => Promise<void>
   /** Delay before every request. Bursts come back as empty JSON. */
   throttleMs?: number
@@ -198,7 +203,7 @@ async function callApi(
 }
 
 interface ApiNode {
-  wiki_token: string
+  wiki_token?: string
   title?: string
   space_id?: string | number
   sort_id?: number
@@ -207,10 +212,13 @@ interface ApiNode {
 }
 
 interface InfoData {
-  tree?: { nodes?: Partial<Record<string, ApiNode>> }
+  tree?: {
+    nodes?: Partial<Record<string, ApiNode | null>>
+    root_list?: string[]
+  }
 }
 
-type ChildData = Partial<Record<string, ApiNode[]>>
+type ChildData = Partial<Record<string, (ApiNode | null)[]>>
 
 /** Look up one page's title and space. Throws if Feishu refuses it. */
 export async function getWikiInfo(
@@ -234,8 +242,10 @@ export async function getWikiInfo(
 }
 
 /**
- * Walk every page under `rootUrl`, in sidebar order. Fails as a whole on any
- * request that keeps failing, so a partial walk can never replace a tree.
+ * Walk the input page's descendants, or its entire space, in sidebar order.
+ * Space scope resolves the space from any page and then reads its root list.
+ * Fails as a whole on any request that keeps failing, so a partial walk can
+ * never replace a tree.
  */
 export async function walkWiki(
   rootUrl: string,
@@ -245,18 +255,25 @@ export async function walkWiki(
   if (!parsed) throw new WikiApiError(`Not a wiki page URL: ${rootUrl}`)
   const { origin, token: rootToken } = parsed
   const info = await getWikiInfo(origin, rootToken, opts)
+  const scope = opts.scope ?? 'subtree'
   const nodes: WikiNode[] = []
+  const seen = new Set(scope === 'subtree' ? [rootToken] : [])
 
-  const walk = async (token: string, depth: number) => {
-    const data = (await callApi(
-      `${origin}/space/api/wiki/v2/tree/get_node_child/?space_id=${encodeURIComponent(info.spaceId)}&wiki_token=${encodeURIComponent(token)}&with_perm=false`,
-      opts,
-    )) as ChildData
-    const kids = [...(data[token] ?? [])].sort(
-      (a, b) => (a.sort_id ?? 0) - (b.sort_id ?? 0),
-    )
+  const visit = async (kids: (ApiNode | null)[], depth: number) => {
     for (const k of kids) {
       throwIfWikiCancelled(opts.signal)
+      if (
+        !k ||
+        typeof k.wiki_token !== 'string' ||
+        !/^[A-Za-z0-9]+$/.test(k.wiki_token) ||
+        (k.space_id !== undefined && String(k.space_id) !== info.spaceId)
+      )
+        throw new WikiApiError('Feishu returned an invalid wiki node')
+      if (seen.has(k.wiki_token))
+        throw new WikiApiError(
+          `Feishu returned a repeated page: ${k.wiki_token}`,
+        )
+      seen.add(k.wiki_token)
       nodes.push({
         token: k.wiki_token,
         title: (k.title ?? '').trim(),
@@ -267,7 +284,46 @@ export async function walkWiki(
       if (k.has_child) await walk(k.wiki_token, depth + 1)
     }
   }
-  if (info.hasChild) await walk(rootToken, 1)
+
+  const walk = async (token: string, depth: number) => {
+    const data = (await callApi(
+      `${origin}/space/api/wiki/v2/tree/get_node_child/?space_id=${encodeURIComponent(info.spaceId)}&wiki_token=${encodeURIComponent(token)}&with_perm=false`,
+      opts,
+    )) as ChildData
+    if (!Array.isArray(data[token]))
+      throw new WikiApiError(`Feishu returned no child list for ${token}`)
+    const kids = [...data[token]].sort(
+      (a, b) => (a?.sort_id ?? 0) - (b?.sort_id ?? 0),
+    )
+    await visit(kids, depth)
+  }
+  if (scope === 'space') {
+    if (!/^\d+$/.test(info.spaceId))
+      throw new WikiApiError('Feishu returned no valid knowledge space ID')
+    const data = (await callApi(
+      `${origin}/space/api/wiki/v2/tree/get_info/?space_id=${encodeURIComponent(info.spaceId)}&with_space=true&with_perm=false`,
+      opts,
+    )) as InfoData
+    const roots = data.tree?.root_list
+    if (!Array.isArray(roots))
+      throw new WikiApiError('Feishu returned no knowledge space root list')
+    const kids = roots.map(token => {
+      const node = data.tree?.nodes?.[token]
+      if (
+        typeof token !== 'string' ||
+        !node ||
+        (node.wiki_token !== undefined && node.wiki_token !== token)
+      )
+        throw new WikiApiError(
+          'Feishu returned incomplete knowledge space roots',
+        )
+      return { ...node, wiki_token: token }
+    })
+    // root_list is the sidebar's authoritative top-level order.
+    await visit(kids, 1)
+  } else {
+    if (info.hasChild) await walk(rootToken, 1)
+  }
 
   throwIfWikiCancelled(opts.signal)
   return {
@@ -276,6 +332,7 @@ export async function walkWiki(
     rootTitle: info.title,
     spaceId: info.spaceId,
     nodes,
+    scope,
   }
 }
 
@@ -347,9 +404,13 @@ export function buildTree(
     kept.push({ ...n, title: title(n.token, n.title) })
   }
 
-  const leads = opts.leads ?? []
+  const wholeSpace = walk.scope === 'space'
+  const walkedTokens = new Set(walk.nodes.map(n => n.token))
+  const leads = (opts.leads ?? []).filter(
+    l => !wholeSpace || !walkedTokens.has(l.token),
+  )
   const numbering = opts.numbering ?? true
-  const total = leads.length + 1 + kept.length
+  const total = leads.length + (wholeSpace ? 0 : 1) + kept.length
   const width = opts.width ?? Math.max(3, String(total - 1).length)
   let counter = 0
   const file = (token: string, t: string): HierarchyFile => {
@@ -370,9 +431,12 @@ export function buildTree(
     children: [],
   }
   for (const l of leads) root.children.push(file(l.token, l.title.trim()))
-  root.children.push(
-    file(walk.rootToken, title(walk.rootToken, walk.rootTitle)),
-  )
+  // In space scope the input page is already in the walk. Root is only a
+  // grouping folder; it must never become a downloadable wiki URL.
+  if (!wholeSpace)
+    root.children.push(
+      file(walk.rootToken, title(walk.rootToken, walk.rootTitle)),
+    )
 
   const sectionOf = new Map<HierarchyNode, string>()
   const stack: [number, HierarchyFolder][] = [[0, root]]
@@ -597,6 +661,7 @@ export interface RefreshSettings {
   /** Refresh automatically before every Export/Resume. */
   beforeEachRun: boolean
   rootUrl: string
+  scope: WikiScope
   /** One per line: `<wiki url or token> = <title>` */
   leads: string
   /** One per line: `<wiki url or token> = <title>` */
@@ -609,6 +674,7 @@ export interface RefreshSettings {
 export const defaultRefreshSettings = (): RefreshSettings => ({
   beforeEachRun: false,
   rootUrl: '',
+  scope: 'subtree',
   leads: '',
   renames: '',
   only: '',

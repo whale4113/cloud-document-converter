@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   buildTree,
   carryOverStatuses,
+  defaultRefreshSettings,
   diffTrees,
   isEmptyDiff,
   iterNodes,
@@ -35,10 +36,13 @@ const WIKI: Record<string, FakePage> = {
   BFILE: { title: 'script.py', objType: 12, children: ['BFILEKID'] },
   BFILEKID: { title: 'child of a file' },
   C: { title: '3. Serving' },
+  EXTRA: { title: 'Appendix' },
 }
 
 /** Serves WIKI through the two tree endpoints, with children in reversed order so sort_id matters. */
-function fakeApi(opts: { flaky?: Set<string>; refuse?: Set<string> } = {}) {
+function fakeApi(
+  opts: { flaky?: Set<string>; refuse?: Set<string>; roots?: string[] } = {},
+) {
   const calls: string[] = []
   const fetchJson: FetchJson = url => Promise.resolve(respond(url))
   const respond = (url: string): unknown => {
@@ -50,6 +54,31 @@ function fakeApi(opts: { flaky?: Set<string>; refuse?: Set<string> } = {}) {
       return {} // burst throttling looks like empty JSON
     }
     if (opts.refuse?.has(token)) return { code: 920004012, msg: 'no perm' }
+    if (!token && u.pathname.endsWith('/get_info/')) {
+      expect(u.searchParams.get('space_id')).toBe(SPACE)
+      const roots = opts.roots ?? ['ROOT', 'EXTRA']
+      return {
+        code: 0,
+        data: {
+          tree: {
+            root_list: roots,
+            nodes: Object.fromEntries(
+              roots.map((t, i) => [
+                t,
+                {
+                  wiki_token: t,
+                  title: WIKI[t].title,
+                  space_id: SPACE,
+                  has_child: Boolean(WIKI[t].children?.length),
+                  obj_type: WIKI[t].objType ?? 22,
+                  sort_id: roots.length - i,
+                },
+              ]),
+            ),
+          },
+        },
+      }
+    }
     const page = WIKI[token]
     if (u.pathname.endsWith('/get_info/')) {
       return {
@@ -133,6 +162,165 @@ describe('walkWiki', () => {
     expect(walk.nodes).toHaveLength(9)
     expect(api.calls.filter(u => u.includes('wiki_token=A&'))).toHaveLength(2)
   })
+
+  it('defaults to the input subtree, including when it is a leaf', async () => {
+    const api = fakeApi()
+    const walk = await walkWiki(`${ORIGIN}/wiki/A1`, {
+      fetchJson: api.fetchJson,
+      sleep: noSleep,
+    })
+    expect(walk.scope).toBe('subtree')
+    expect(walk.nodes).toEqual([])
+    expect(api.calls).toHaveLength(1)
+    expect(buildTree(walk).fileCount).toBe(1)
+    expect(defaultRefreshSettings().scope).toBe('subtree')
+  })
+
+  it('walks an entire space from a leaf in root_list order', async () => {
+    const api = fakeApi({ roots: ['EXTRA', 'ROOT'] })
+    const progress = vi.fn()
+    const walk = await walkWiki(`${ORIGIN}/wiki/A1`, {
+      fetchJson: api.fetchJson,
+      sleep: noSleep,
+      scope: 'space',
+      onProgress: progress,
+    })
+    expect(walk.scope).toBe('space')
+    expect(walk.rootToken).toBe('A1')
+    expect(walk.spaceId).toBe(SPACE)
+    expect(walk.nodes.map(n => `${String(n.depth)}:${n.token}`)).toEqual([
+      '1:EXTRA',
+      '1:ROOT',
+      '2:A',
+      '3:A1',
+      '3:A2',
+      '4:A2x',
+      '2:B',
+      '3:B1',
+      '3:BFILE',
+      '4:BFILEKID',
+      '2:C',
+    ])
+    expect(progress).toHaveBeenLastCalledWith(11)
+    expect(walk.nodes.filter(n => n.token === 'A1')).toHaveLength(1)
+  })
+
+  it.each([
+    { tree: { nodes: {} } },
+    { tree: { root_list: ['MISSING'], nodes: {} } },
+    { tree: { root_list: [null], nodes: {} } },
+  ])('rejects incomplete space metadata: %j', async data => {
+    const api = fakeApi()
+    await expect(
+      walkWiki(`${ORIGIN}/wiki/A1`, {
+        scope: 'space',
+        sleep: noSleep,
+        fetchJson: url =>
+          new URL(url).searchParams.has('wiki_token')
+            ? api.fetchJson(url)
+            : Promise.resolve({ code: 0, data }),
+      }),
+    ).rejects.toThrow(/root/)
+  })
+
+  it('does not query a space without a valid space ID', async () => {
+    const fetchJson = vi.fn(() =>
+      Promise.resolve({
+        code: 0,
+        data: { tree: { nodes: { A1: { title: 'Leaf' } } } },
+      }),
+    )
+    await expect(
+      walkWiki(`${ORIGIN}/wiki/A1`, {
+        scope: 'space',
+        sleep: noSleep,
+        fetchJson,
+      }),
+    ).rejects.toThrow('space ID')
+    expect(fetchJson).toHaveBeenCalledTimes(1)
+  })
+
+  it('retries space metadata but rejects a failure in another branch', async () => {
+    const api = fakeApi({
+      flaky: new Set(['']),
+      refuse: new Set(['B']),
+    })
+    await expect(
+      walkWiki(`${ORIGIN}/wiki/A1`, {
+        scope: 'space',
+        sleep: noSleep,
+        fetchJson: api.fetchJson,
+        attempts: 2,
+      }),
+    ).rejects.toMatchObject({ code: 920004012 })
+    expect(
+      api.calls.filter(u => !new URL(u).searchParams.has('wiki_token')),
+    ).toHaveLength(2)
+  })
+
+  it('rejects missing child lists rather than returning a partial space', async () => {
+    const api = fakeApi()
+    await expect(
+      walkWiki(`${ORIGIN}/wiki/A1`, {
+        scope: 'space',
+        sleep: noSleep,
+        fetchJson: url =>
+          url.includes('wiki_token=B&')
+            ? Promise.resolve({ code: 0, data: {} })
+            : api.fetchJson(url),
+      }),
+    ).rejects.toThrow('child list')
+  })
+
+  it('rejects repeated roots and cycles without recursing forever', async () => {
+    await expect(
+      walkWiki(`${ORIGIN}/wiki/A1`, {
+        scope: 'space',
+        sleep: noSleep,
+        fetchJson: fakeApi({ roots: ['EXTRA', 'EXTRA'] }).fetchJson,
+      }),
+    ).rejects.toThrow('repeated page')
+    const api = fakeApi()
+    await expect(
+      walkWiki(`${ORIGIN}/wiki/A1`, {
+        scope: 'space',
+        sleep: noSleep,
+        fetchJson: url =>
+          url.includes('/get_node_child/?') && url.includes('wiki_token=A&')
+            ? Promise.resolve({
+                code: 0,
+                data: { A: [{ wiki_token: 'ROOT', has_child: true }] },
+              })
+            : api.fetchJson(url),
+      }),
+    ).rejects.toThrow('repeated page')
+  })
+
+  it.each(['roots', 'last branch'])(
+    'rejects a late response after cancellation during %s',
+    async stage => {
+      const ctrl = new AbortController()
+      const api = fakeApi()
+      await expect(
+        walkWiki(`${ORIGIN}/wiki/A1`, {
+          scope: 'space',
+          sleep: noSleep,
+          signal: ctrl.signal,
+          fetchJson: async (url, signal) => {
+            expect(signal).toBe(ctrl.signal)
+            const data = await api.fetchJson(url)
+            if (
+              stage === 'roots'
+                ? !new URL(url).searchParams.has('wiki_token')
+                : url.includes('wiki_token=BFILE&')
+            )
+              ctrl.abort()
+            return data
+          },
+        }),
+      ).rejects.toThrow('cancelled')
+    },
+  )
 
   it('fails the whole walk when a request keeps failing', async () => {
     const api = fakeApi({ refuse: new Set(['B']) })
@@ -234,6 +422,56 @@ describe('walkWiki', () => {
 })
 
 describe('buildTree', () => {
+  it('exports each space page once without an extra input or synthetic root file', async () => {
+    const walk = await walkWiki(`${ORIGIN}/wiki/A1`, {
+      scope: 'space',
+      sleep: noSleep,
+      fetchJson: fakeApi().fetchJson,
+    })
+    const result = buildTree(walk, {
+      leads: [
+        { token: 'A1', title: 'Already present' },
+        { token: 'INTRO', title: 'Introduction' },
+      ],
+      renames: { A1: 'Tokenizers' },
+    })
+    expect(result.problems).toEqual([])
+    expect(result.fileCount).toBe(10)
+    expect(result.folderCount).toBe(4)
+    const files = [...iterNodes(result.tree)].filter(
+      (n): n is HierarchyFile => n.type === 'file',
+    )
+    expect(files.map(n => n.url)).toEqual(
+      ['INTRO', 'ROOT', 'A', 'A1', 'A2', 'A2x', 'B', 'B1', 'C', 'EXTRA'].map(
+        t => `${ORIGIN}/wiki/${t}`,
+      ),
+    )
+    expect(files[0].name).toBe('000 - Introduction')
+    expect(files[3].name).toBe('003 - Tokenizers')
+    expect(files[9].name).toBe('009 - Appendix')
+    expect(result.unusedRenames).toEqual([])
+  })
+
+  it('filters whole-space top-level sections with unchanged numbers', async () => {
+    const walk = await walkWiki(`${ORIGIN}/wiki/A1`, {
+      scope: 'space',
+      sleep: noSleep,
+      fetchJson: fakeApi({ roots: ['A', 'B', 'C'] }).fetchJson,
+    })
+    const result = buildTree(walk, { only: ['1.', '3.'] })
+    expect(result.problems).toEqual([])
+    expect(names(result.tree)).toEqual([
+      '000 - 1. Basics',
+      {
+        '1. Basics': [
+          '001 - 1.1 Tokens',
+          '002 - 1.2 Attention / Heads',
+          { '1.2 Attention / Heads': ['003 - Notes: Q&A?'] },
+        ],
+      },
+      '006 - 3. Serving',
+    ])
+  })
   it('numbers pages in order, pairs each parent page with a folder, drops non-docs', async () => {
     const r = buildTree(await walkFake())
     expect(r.problems).toEqual([])
@@ -410,6 +648,38 @@ describe('diffTrees', () => {
 })
 
 describe('carryOverStatuses', () => {
+  it('keeps completed and skipped pages when switching from a subtree to a space', async () => {
+    const before = buildTree(await walkFake()).tree
+    const original = [...iterNodes(before)].find(
+      (n): n is HierarchyFile => n.id === 'file_A1' && n.type === 'file',
+    )
+    const skipped = [...iterNodes(before)].find(n => n.id === 'file_C')
+    if (!original || !skipped) throw new Error('Missing fixture pages')
+    original.id = 'captured_tokens'
+    original.status = 'success'
+    if (skipped.type === 'file') skipped.status = 'skipped'
+    const after = buildTree(
+      await walkWiki(`${ORIGIN}/wiki/A1`, {
+        scope: 'space',
+        sleep: noSleep,
+        fetchJson: fakeApi().fetchJson,
+      }),
+    ).tree
+    const { tree, kept } = carryOverStatuses(
+      before,
+      after,
+      id => id === 'captured_tokens',
+    )
+    expect(kept).toBe(1)
+    expect([...iterNodes(tree)]).toContainEqual(
+      expect.objectContaining({ id: 'captured_tokens', status: 'success' }),
+    )
+    expect([...iterNodes(tree)]).toContainEqual(
+      expect.objectContaining({ id: 'file_C', status: 'skipped' }),
+    )
+    expect(validateTree(tree, 3)).toEqual([])
+    expect(diffTrees(before, after).added.map(n => n.key)).toEqual(['EXTRA'])
+  })
   it('keeps finished work by page, not by name or id', async () => {
     // A hand-captured tree with random ids and un-numbered names.
     const before: HierarchyFolder = {

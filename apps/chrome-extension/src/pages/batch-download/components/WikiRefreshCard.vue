@@ -3,6 +3,24 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RefreshCw, X, ExternalLink } from 'lucide-vue-next'
 import { cn } from '@/lib/utils'
+import { Button } from '@/components/ui/button'
+import {
+  CardHeader,
+  CardTitle,
+  CardDescription,
+  CardContent,
+} from '@/components/ui/card'
+import { Field, FieldLabel, FieldDescription } from '@/components/ui/field'
+import { Input } from '@/components/ui/input'
+import { Textarea } from '@/components/ui/textarea'
+import {
+  Select,
+  SelectTrigger,
+  SelectValue,
+  SelectContent,
+  SelectItem,
+} from '@/components/ui/select'
+import { Switch } from '@/components/ui/switch'
 import {
   buildTree,
   carryOverStatuses,
@@ -37,7 +55,7 @@ const emit = defineEmits<{
   log: [message: string, type: LogType]
 }>()
 
-const { t: translate } = useI18n()
+const { t: translate, locale } = useI18n()
 
 /**
  * vue-i18n can't compile messages at runtime under the extension's CSP, so
@@ -59,6 +77,14 @@ const stored = ref<StoredSettings>({ byRoot: {} })
 const loaded = ref(false)
 
 const rootToken = computed(() => parseWikiUrl(settings.value.rootUrl)?.token)
+const urlInput = ref<InstanceType<typeof Input> | null>(null)
+function focusUrl() {
+  const input: unknown = urlInput.value?.$el
+  if (input instanceof HTMLInputElement) {
+    input.scrollIntoView({ block: 'center' })
+    input.focus()
+  }
+}
 const urlInvalid = computed(
   () => settings.value.rootUrl.trim() !== '' && !rootToken.value,
 )
@@ -83,17 +109,23 @@ onMounted(async () => {
 })
 
 // Switching to a wiki seen before restores that wiki's own options.
-watch(rootToken, (token, prev) => {
-  if (!loaded.value || !token || token === prev) return
-  const saved = stored.value.byRoot[token]
-  if (saved) {
-    settings.value = {
-      ...defaultRefreshSettings(),
-      ...saved,
-      rootUrl: settings.value.rootUrl,
+watch(
+  rootToken,
+  (token, prev) => {
+    if (!loaded.value || !token || token === prev) return
+    const saved = stored.value.byRoot[token]
+    if (saved) {
+      settings.value = {
+        ...defaultRefreshSettings(),
+        ...saved,
+        rootUrl: settings.value.rootUrl,
+      }
     }
-  }
-})
+  },
+  // Restore before the settings watcher can save the previous page's scope
+  // under the new token.
+  { flush: 'sync' },
+)
 
 watch(
   settings,
@@ -117,6 +149,7 @@ watch(
 // ---------------------------------------------------------------------------
 
 interface Preview {
+  scope: RefreshSettings['scope']
   build: BuildResult
   merged: HierarchyFolder
   kept: number
@@ -124,12 +157,28 @@ interface Preview {
 }
 
 const walking = ref(false)
+const refreshError = ref('')
 const pagesFound = ref(0)
 const preview = ref<Preview | null>(null)
 let abort: AbortController | null = null
 /** Set while a run waits for the user to decide on the preview. */
 let pendingRun: ((proceed: boolean) => void) | null = null
 const waitingForRun = ref(false)
+const settingsLocked = computed(
+  () => props.busy || walking.value || waitingForRun.value,
+)
+
+// A preview belongs to the settings snapshot that produced it.
+watch(
+  settings,
+  () => {
+    abort?.abort()
+    preview.value = null
+    refreshError.value = ''
+    finishRun(false)
+  },
+  { deep: true, flush: 'sync' },
+)
 
 watch(
   () => props.busy,
@@ -153,6 +202,7 @@ const unchanged = computed(() =>
 const log = (m: string, type: LogType = 'info') => emit('log', m, type)
 
 async function computePreview(): Promise<Preview | null> {
+  refreshError.value = ''
   const s = { ...settings.value }
   const parsed = parseWikiUrl(s.rootUrl)
   if (!parsed) {
@@ -170,10 +220,16 @@ async function computePreview(): Promise<Preview | null> {
   abort = controller
   const fetcher = createWikiFetcher(parsed.origin, s.rootUrl.trim())
   let result: Preview | null = null
-  log(t('batch_download.refresh.walking_log', { url: s.rootUrl.trim() }))
+  log(
+    t('batch_download.refresh.walking_log', {
+      url: s.rootUrl.trim(),
+      scope: t(`batch_download.refresh.scope.${s.scope}`),
+    }),
+  )
   try {
     const opts = {
       fetchJson: fetcher.fetchJson,
+      scope: s.scope,
       signal: controller.signal,
       onProgress: (n: number) => (pagesFound.value = n),
     }
@@ -195,7 +251,7 @@ async function computePreview(): Promise<Preview | null> {
     throwIfWikiCancelled(controller.signal)
     log(
       t('batch_download.refresh.walked', {
-        count: walk.nodes.length + 1,
+        count: walk.nodes.length + (walk.scope === 'space' ? 0 : 1),
         mode: fetcher.mode(),
       }),
       'success',
@@ -225,16 +281,20 @@ async function computePreview(): Promise<Preview | null> {
     if (build.fileCount === 0)
       build.problems.push(t('batch_download.refresh.empty'))
     throwIfWikiCancelled(controller.signal)
-    result = { build, merged, kept, diff: diffTrees(props.tree, build.tree) }
+    result = {
+      scope: s.scope,
+      build,
+      merged,
+      kept,
+      diff: diffTrees(props.tree, build.tree),
+    }
   } catch (err) {
-    if (!controller.signal.aborted)
-      log(
-        t('batch_download.refresh.failed', {
-          error: err instanceof Error ? err.message : String(err),
-        }),
-        'error',
-      )
-    else log(t('batch_download.refresh.cancelled'), 'warn')
+    if (!controller.signal.aborted) {
+      refreshError.value = t('batch_download.refresh.failed', {
+        error: err instanceof Error ? err.message : String(err),
+      })
+      log(refreshError.value, 'error')
+    } else log(t('batch_download.refresh.cancelled'), 'warn')
   } finally {
     await fetcher.dispose()
     walking.value = false
@@ -317,7 +377,7 @@ function keepCurrentAndRun() {
   finishRun(true)
 }
 
-defineExpose({ prepareRun })
+defineExpose({ prepareRun, focusUrl })
 
 const LIST_LIMIT = 100
 const sections = computed(() => {
@@ -327,25 +387,25 @@ const sections = computed(() => {
     {
       key: 'added',
       sign: '+',
-      cls: 'text-emerald-600',
+      cls: 'status-success text-emerald-700 dark:text-emerald-400',
       rows: d.added.map(p => `${p.title}  [${p.path || 'Root'}]`),
     },
     {
       key: 'removed',
       sign: '−',
-      cls: 'text-rose-600',
+      cls: 'status-error text-destructive-foreground',
       rows: d.removed.map(p => `${p.title}  [${p.path || 'Root'}]`),
     },
     {
       key: 'renamed',
       sign: '~',
-      cls: 'text-amber-600',
+      cls: 'status-warning text-amber-800 dark:text-amber-300',
       rows: d.renamed.map(r => `${r.from}  →  ${r.to}`),
     },
     {
       key: 'moved',
       sign: '>',
-      cls: 'text-blue-600',
+      cls: 'text-primary',
       rows: d.moved.map(
         m => `${m.title}  [${m.from || 'Root'}] → [${m.to || 'Root'}]`,
       ),
@@ -355,236 +415,307 @@ const sections = computed(() => {
 </script>
 
 <template>
-  <div
-    class="md:col-span-2 border border-border rounded-lg p-5 bg-muted/20 flex flex-col gap-3"
-    data-testid="wiki-refresh-card"
-  >
-    <div>
-      <h3 class="font-medium text-sm flex items-center gap-1.5">
-        <RefreshCw class="h-4 w-4 text-violet-500" />
+  <div class="flex flex-col" data-testid="wiki-refresh-card">
+    <CardHeader class="pt-6">
+      <CardTitle class="flex items-center gap-2">
+        <RefreshCw class="h-4 w-4 text-primary" />
         {{ t('batch_download.refresh.title') }}
-      </h3>
-      <p class="text-xs text-muted-foreground mt-1.5 leading-relaxed">
+      </CardTitle>
+      <CardDescription class="leading-relaxed">
         {{ t('batch_download.refresh.desc') }}
-      </p>
-    </div>
-
-    <label class="flex flex-col gap-1 text-xs">
-      <span class="font-medium">{{
-        t('batch_download.refresh.root_url')
-      }}</span>
-      <input
-        v-model.trim="settings.rootUrl"
-        type="url"
-        :placeholder="t('batch_download.refresh.root_url.placeholder')"
-        :aria-invalid="urlInvalid"
-        :class="
-          cn(
-            'w-full rounded-md border bg-background px-2.5 py-1.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring',
-            urlInvalid ? 'border-rose-500' : 'border-border',
-          )
-        "
-      />
-      <span v-if="urlInvalid" class="text-rose-600">
-        {{ t('batch_download.refresh.invalid_url') }}
-      </span>
-    </label>
-
-    <div class="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs">
-      <label class="flex items-center gap-1.5 cursor-pointer">
-        <input
-          v-model="settings.beforeEachRun"
-          type="checkbox"
-          data-testid="refresh-before-run"
+      </CardDescription>
+    </CardHeader>
+    <CardContent class="flex flex-col gap-4 pt-4 pb-6">
+      <Field class="gap-2">
+        <FieldLabel for="wiki-root-url">{{
+          t('batch_download.refresh.root_url')
+        }}</FieldLabel>
+        <Input
+          id="wiki-root-url"
+          ref="urlInput"
+          v-model.trim="settings.rootUrl"
+          type="url"
+          :disabled="settingsLocked"
+          :placeholder="t('batch_download.refresh.root_url.placeholder')"
+          :aria-invalid="urlInvalid"
+          class="workbench-input"
+          :aria-describedby="urlInvalid ? 'wiki-url-error' : undefined"
+          @keydown.enter.prevent="refreshNow"
         />
-        {{ t('batch_download.refresh.before_each_run') }}
-      </label>
-      <label class="flex items-center gap-1.5 cursor-pointer">
-        <input v-model="settings.numbering" type="checkbox" />
-        {{ t('batch_download.refresh.numbering') }}
-      </label>
-    </div>
-
-    <details class="text-xs">
-      <summary class="cursor-pointer text-muted-foreground select-none">
-        {{ t('batch_download.refresh.advanced') }}
-      </summary>
-      <div class="grid grid-cols-1 md:grid-cols-3 gap-3 mt-2">
-        <label class="flex flex-col gap-1">
-          <span class="font-medium">{{
-            t('batch_download.refresh.leads')
-          }}</span>
-          <textarea
-            v-model="settings.leads"
-            rows="3"
-            spellcheck="false"
-            :placeholder="t('batch_download.refresh.pairs.placeholder')"
-            class="rounded-md border border-border bg-background px-2 py-1.5 font-mono text-[11px] outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          />
-          <span class="text-muted-foreground">
-            {{ t('batch_download.refresh.leads.hint') }}
-          </span>
-        </label>
-        <label class="flex flex-col gap-1">
-          <span class="font-medium">{{
-            t('batch_download.refresh.renames')
-          }}</span>
-          <textarea
-            v-model="settings.renames"
-            rows="3"
-            spellcheck="false"
-            :placeholder="t('batch_download.refresh.pairs.placeholder')"
-            class="rounded-md border border-border bg-background px-2 py-1.5 font-mono text-[11px] outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          />
-          <span class="text-muted-foreground">
-            {{ t('batch_download.refresh.renames.hint') }}
-          </span>
-        </label>
-        <label class="flex flex-col gap-1">
-          <span class="font-medium">{{
-            t('batch_download.refresh.only')
-          }}</span>
-          <textarea
-            v-model="settings.only"
-            rows="3"
-            spellcheck="false"
-            :placeholder="t('batch_download.refresh.only.placeholder')"
-            class="rounded-md border border-border bg-background px-2 py-1.5 font-mono text-[11px] outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          />
-          <span class="text-muted-foreground">
-            {{ t('batch_download.refresh.only.hint') }}
-          </span>
-        </label>
-      </div>
-    </details>
-
-    <div class="flex items-center justify-between gap-4">
-      <span class="text-xs text-muted-foreground" aria-live="polite">
-        <template v-if="walking">
-          {{ t('batch_download.refresh.walking', { count: pagesFound }) }}
-        </template>
-        <template v-else-if="busy">
-          {{ t('batch_download.refresh.busy') }}
-        </template>
-      </span>
-      <div class="flex items-center gap-2">
-        <button
-          v-if="walking"
-          class="bg-muted hover:bg-muted/80 text-foreground border border-border px-3 py-2 rounded-md font-medium text-xs flex items-center gap-1.5 cursor-pointer"
-          @click="cancelWalk"
+        <span
+          v-if="urlInvalid"
+          id="wiki-url-error"
+          class="status-error text-destructive-foreground text-xs"
         >
-          <X class="h-3.5 w-3.5" />
-          {{ t('batch_download.refresh.cancel') }}
-        </button>
-        <button
-          class="bg-violet-600 hover:bg-violet-700 text-white px-4 py-2 rounded-md font-medium text-xs flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shadow-sm"
-          :disabled="busy || walking || waitingForRun || !rootToken"
-          data-testid="refresh-now"
-          @click="refreshNow"
-        >
-          <RefreshCw :class="cn('h-3.5 w-3.5', walking && 'animate-spin')" />
-          {{ t('batch_download.refresh.now') }}
-        </button>
-      </div>
-    </div>
-
-    <!-- Preview -->
-    <div
-      v-if="preview"
-      class="border border-border rounded-md bg-background p-3 flex flex-col gap-2 text-xs"
-      role="region"
-      :aria-label="t('batch_download.refresh.preview')"
-      data-testid="refresh-preview"
-    >
-      <div class="font-medium">
-        {{
-          t('batch_download.refresh.summary', {
-            before: preview.diff.before,
-            after: preview.diff.after,
-            added: preview.diff.added.length,
-            removed: preview.diff.removed.length,
-            renamed: preview.diff.renamed.length,
-            moved: preview.diff.moved.length,
-          })
-        }}
-        <span v-if="preview.diff.reordered" class="text-amber-600">
-          · {{ t('batch_download.refresh.reordered') }}
+          {{ t('batch_download.refresh.invalid_url') }}
         </span>
-      </div>
-      <div v-if="unchanged" class="text-emerald-600">
-        {{ t('batch_download.refresh.no_changes') }}
-      </div>
-      <div v-if="preview.kept" class="text-muted-foreground">
-        {{ t('batch_download.refresh.kept', { count: preview.kept }) }}
-      </div>
+      </Field>
 
-      <div class="max-h-56 overflow-y-auto font-mono text-[11px] leading-snug">
-        <div v-for="s in sections" :key="s.key" class="mb-1.5">
-          <div
-            v-for="(row, i) in s.rows.slice(0, LIST_LIMIT)"
-            :key="i"
-            :class="cn('break-all', s.cls)"
+      <Field class="gap-2">
+        <FieldLabel for="wiki-scope">{{
+          t('batch_download.refresh.scope')
+        }}</FieldLabel>
+        <Select v-model="settings.scope" :disabled="settingsLocked">
+          <SelectTrigger
+            id="wiki-scope"
+            class="w-full"
+            aria-describedby="wiki-scope-hint"
+            data-testid="refresh-scope"
           >
-            {{ s.sign }} {{ row }}
-          </div>
-          <div v-if="s.rows.length > LIST_LIMIT" class="text-muted-foreground">
-            … {{ s.rows.length - LIST_LIMIT }}
-          </div>
-        </div>
-        <div
-          v-for="d in preview.build.dropped"
-          :key="d.token"
-          class="text-muted-foreground break-all"
-        >
-          {{ t('batch_download.refresh.dropped_short', { title: d.title }) }}
-          <a
-            :href="d.url"
-            target="_blank"
-            rel="noopener"
-            class="inline-flex items-center underline"
-            ><ExternalLink class="h-3 w-3"
-          /></a>
-        </div>
-        <div
-          v-for="(p, i) in preview.build.problems"
-          :key="'p' + i"
-          class="text-rose-600 font-semibold"
-        >
-          {{ p }}
-        </div>
-      </div>
+            <SelectValue>{{
+              t(`batch_download.refresh.scope.${settings.scope}`)
+            }}</SelectValue>
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem :key="`${locale}_subtree`" value="subtree">{{
+              t('batch_download.refresh.scope.subtree')
+            }}</SelectItem>
+            <SelectItem :key="`${locale}_space`" value="space">{{
+              t('batch_download.refresh.scope.space')
+            }}</SelectItem>
+          </SelectContent>
+        </Select>
+        <FieldDescription id="wiki-scope-hint" class="leading-relaxed">
+          {{ t(`batch_download.refresh.scope.${settings.scope}.hint`) }}
+        </FieldDescription>
+      </Field>
 
-      <div class="flex flex-wrap items-center justify-end gap-2">
-        <button
-          class="bg-muted hover:bg-muted/80 text-foreground border border-border px-3 py-2 rounded-md font-medium text-xs cursor-pointer"
-          @click="discard"
-        >
-          {{
-            waitingForRun
-              ? t('batch_download.refresh.cancel_run')
-              : t('batch_download.refresh.discard')
-          }}
-        </button>
-        <button
-          v-if="waitingForRun"
-          class="bg-muted hover:bg-muted/80 text-foreground border border-border px-3 py-2 rounded-md font-medium text-xs cursor-pointer"
-          @click="keepCurrentAndRun"
-        >
-          {{ t('batch_download.refresh.keep_current') }}
-        </button>
-        <button
-          class="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-md font-medium text-xs cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shadow-sm"
-          :disabled="busy || walking || preview.build.problems.length > 0"
-          data-testid="refresh-apply"
-          @click="apply"
-        >
-          {{
-            waitingForRun
-              ? t('batch_download.refresh.apply_run')
-              : t('batch_download.refresh.apply')
-          }}
-        </button>
+      <details class="advanced-options text-xs">
+        <summary>
+          {{ t('batch_download.refresh.advanced') }}
+        </summary>
+        <div class="flex flex-col gap-3 mt-4">
+          <Field orientation="horizontal" class="gap-3">
+            <FieldLabel for="wiki-before-run" class="text-xs flex-1">{{
+              t('batch_download.refresh.before_each_run')
+            }}</FieldLabel>
+            <Switch
+              id="wiki-before-run"
+              v-model="settings.beforeEachRun"
+              :disabled="settingsLocked"
+              data-testid="refresh-before-run"
+            />
+          </Field>
+          <Field orientation="horizontal" class="gap-3">
+            <FieldLabel for="wiki-numbering" class="text-xs flex-1">{{
+              t('batch_download.refresh.numbering')
+            }}</FieldLabel>
+            <Switch
+              id="wiki-numbering"
+              v-model="settings.numbering"
+              :disabled="settingsLocked"
+            />
+          </Field>
+          <Field class="gap-2">
+            <FieldLabel for="wiki-leads">{{
+              t('batch_download.refresh.leads')
+            }}</FieldLabel>
+            <Textarea
+              id="wiki-leads"
+              v-model="settings.leads"
+              :disabled="settingsLocked"
+              rows="3"
+              spellcheck="false"
+              :placeholder="t('batch_download.refresh.pairs.placeholder')"
+              class="workbench-input font-mono"
+            />
+            <FieldDescription class="text-xs">
+              {{ t('batch_download.refresh.leads.hint') }}
+            </FieldDescription>
+          </Field>
+          <Field class="gap-2">
+            <FieldLabel for="wiki-renames">{{
+              t('batch_download.refresh.renames')
+            }}</FieldLabel>
+            <Textarea
+              id="wiki-renames"
+              v-model="settings.renames"
+              :disabled="settingsLocked"
+              rows="3"
+              spellcheck="false"
+              :placeholder="t('batch_download.refresh.pairs.placeholder')"
+              class="workbench-input font-mono"
+            />
+            <FieldDescription class="text-xs">
+              {{ t('batch_download.refresh.renames.hint') }}
+            </FieldDescription>
+          </Field>
+          <Field class="gap-2">
+            <FieldLabel for="wiki-only">{{
+              t('batch_download.refresh.only')
+            }}</FieldLabel>
+            <Textarea
+              id="wiki-only"
+              v-model="settings.only"
+              :disabled="settingsLocked"
+              rows="3"
+              spellcheck="false"
+              :placeholder="t('batch_download.refresh.only.placeholder')"
+              class="workbench-input font-mono"
+            />
+            <FieldDescription class="text-xs">
+              {{ t('batch_download.refresh.only.hint') }}
+            </FieldDescription>
+          </Field>
+        </div>
+      </details>
+
+      <div class="flex flex-col gap-2">
+        <span class="text-xs text-muted-foreground" aria-live="polite">
+          <template v-if="walking">
+            {{ t('batch_download.refresh.walking', { count: pagesFound }) }}
+          </template>
+          <template v-else-if="busy">
+            {{ t('batch_download.refresh.busy') }}
+          </template>
+        </span>
+        <div class="flex items-center gap-2">
+          <Button
+            v-if="walking"
+            variant="outline"
+            class="workbench-button"
+            @click="cancelWalk"
+          >
+            <X class="h-3.5 w-3.5" />
+            {{ t('batch_download.refresh.cancel') }}
+          </Button>
+          <Button
+            size="lg"
+            class="workbench-button flex-1"
+            :disabled="busy || walking || waitingForRun || !rootToken"
+            data-testid="refresh-now"
+            @click="refreshNow"
+          >
+            <RefreshCw :class="cn('h-3.5 w-3.5', walking && 'animate-spin')" />
+            {{ t('batch_download.refresh.now') }}
+          </Button>
+        </div>
       </div>
-    </div>
+      <p
+        v-if="refreshError"
+        class="status-error text-destructive-foreground text-xs break-words"
+        role="alert"
+        data-testid="refresh-error"
+      >
+        {{ refreshError }}
+      </p>
+      <p class="text-xs text-muted-foreground">
+        {{ t('batch_download.refresh.preview.hint') }}
+      </p>
+
+      <!-- Preview -->
+      <div
+        v-if="preview"
+        class="border border-border rounded-lg bg-background p-4 flex flex-col gap-3 text-xs"
+        role="region"
+        :aria-label="t('batch_download.refresh.preview')"
+        data-testid="refresh-preview"
+      >
+        <h3 class="font-semibold text-sm">
+          {{ t('batch_download.refresh.preview') }}
+        </h3>
+        <div class="text-muted-foreground">
+          {{ t('batch_download.refresh.scope') }}:
+          {{ t(`batch_download.refresh.scope.${preview.scope}`) }}
+        </div>
+        <div class="font-medium">
+          {{
+            t('batch_download.refresh.summary', {
+              before: preview.diff.before,
+              after: preview.diff.after,
+              added: preview.diff.added.length,
+              removed: preview.diff.removed.length,
+              renamed: preview.diff.renamed.length,
+              moved: preview.diff.moved.length,
+            })
+          }}
+          <span
+            v-if="preview.diff.reordered"
+            class="status-warning text-amber-800 dark:text-amber-300"
+          >
+            · {{ t('batch_download.refresh.reordered') }}
+          </span>
+        </div>
+        <div
+          v-if="unchanged"
+          class="status-success text-emerald-700 dark:text-emerald-400"
+        >
+          {{ t('batch_download.refresh.no_changes') }}
+        </div>
+        <div v-if="preview.kept" class="text-muted-foreground">
+          {{ t('batch_download.refresh.kept', { count: preview.kept }) }}
+        </div>
+
+        <div class="max-h-56 overflow-y-auto leading-relaxed">
+          <div v-for="s in sections" :key="s.key" class="mb-1.5">
+            <div
+              v-for="(row, i) in s.rows.slice(0, LIST_LIMIT)"
+              :key="i"
+              :class="cn('break-all', s.cls)"
+            >
+              {{ s.sign }} {{ row }}
+            </div>
+            <div
+              v-if="s.rows.length > LIST_LIMIT"
+              class="text-muted-foreground"
+            >
+              … {{ s.rows.length - LIST_LIMIT }}
+            </div>
+          </div>
+          <div
+            v-for="d in preview.build.dropped"
+            :key="d.token"
+            class="text-muted-foreground break-all"
+          >
+            {{ t('batch_download.refresh.dropped_short', { title: d.title }) }}
+            <a
+              :href="d.url"
+              target="_blank"
+              rel="noopener"
+              class="inline-flex items-center underline"
+              :aria-label="d.title"
+              ><ExternalLink class="h-3 w-3"
+            /></a>
+          </div>
+          <div
+            v-for="(p, i) in preview.build.problems"
+            :key="'p' + i"
+            class="status-error text-destructive-foreground font-semibold"
+          >
+            {{ p }}
+          </div>
+        </div>
+
+        <div class="flex flex-wrap items-center justify-end gap-2">
+          <Button variant="outline" class="workbench-button" @click="discard">
+            {{
+              waitingForRun
+                ? t('batch_download.refresh.cancel_run')
+                : t('batch_download.refresh.discard')
+            }}
+          </Button>
+          <Button
+            variant="outline"
+            v-if="waitingForRun"
+            class="workbench-button"
+            @click="keepCurrentAndRun"
+          >
+            {{ t('batch_download.refresh.keep_current') }}
+          </Button>
+          <Button
+            class="workbench-button"
+            :disabled="busy || walking || preview.build.problems.length > 0"
+            data-testid="refresh-apply"
+            @click="apply"
+          >
+            {{
+              waitingForRun
+                ? t('batch_download.refresh.apply_run')
+                : t('batch_download.refresh.apply')
+            }}
+          </Button>
+        </div>
+      </div>
+    </CardContent>
   </div>
 </template>

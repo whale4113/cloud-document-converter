@@ -24,9 +24,10 @@ Install Cloud Document Converter from [Chrome Web Store](https://chromewebstore.
 - Batch download many Lark Docs as Markdown in one ZIP (extension popup → **Batch Download**)
 
   - **Refresh from Feishu wiki**: paste a wiki page URL and click **Refresh now**. The extension reads that page and every page under it, in sidebar order, and builds the download tree: each page becomes `001 - title`, and a page with children is followed by a folder of the same name. You see a preview of added, removed, renamed and moved pages, and the tree changes only when you click **Apply**.
+  - **Parsing scope** defaults to **Current page and subpages**. Select **Entire knowledge space** to start from any page, including a leaf, and read all accessible top-level pages and their descendants in that space. The input page is included once; the space itself is only a grouping folder. The scope is saved per input wiki page. Changing the settings discards the old preview. A failed or cancelled refresh leaves the current tree unchanged.
   - **Refresh before each export** (off by default): if the wiki is unchanged, the export starts at once. If it changed, choose **Apply and export**, **Export current tree** or **Cancel export**.
   - Pages are matched by their wiki ID, so pages already exported in this session keep their result. Uploaded files (such as `.py` or `.pdf` attachments) are skipped and listed with links.
-  - **Advanced options**, saved per wiki: pages to place before the root, title overrides, and a filter to keep only some top-level sections (numbers stay as in the full tree).
+  - **Advanced options**, saved per wiki: pages to place first, title overrides, and a filter to keep only some top-level sections of the selected scope (numbers stay as in the full tree). Whole-space parsing does not add lead pages already in the space a second time.
   - You need to be signed in to Feishu in the same browser. No extra permissions are requested.
 
 # Compatibility

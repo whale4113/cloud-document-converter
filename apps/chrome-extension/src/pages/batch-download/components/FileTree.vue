@@ -9,6 +9,8 @@ import {
   FolderOpen,
   Download,
   Upload,
+  MoreHorizontal,
+  FileText,
 } from 'lucide-vue-next'
 import { useInitLocale } from '../../shared/i18n'
 import FileTreeNode, {
@@ -19,6 +21,15 @@ import FileTreeNode, {
   type DragDropContext,
 } from './FileTreeNode.vue'
 import { cn } from '@/lib/utils'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuItem,
+} from '@/components/ui/dropdown-menu'
 
 const { t } = useInitLocale()
 
@@ -34,9 +45,15 @@ const emit = defineEmits<{
   (e: 'skip', node: FileNode): void
   (e: 'exportState'): void
   (e: 'importState'): void
+  (e: 'addDocuments'): void
 }>()
 
 const searchQuery = ref('')
+const countDocuments = (node: TreeNode): number =>
+  node.type === 'file'
+    ? 1
+    : node.children.reduce((sum, child) => sum + countDocuments(child), 0)
+const documentCount = computed(() => countDocuments(props.rootNode))
 const expandedIds = ref<Set<string>>(new Set(['root']))
 
 // Helper to toggle expand
@@ -360,82 +377,116 @@ provide(DragDropKey, {
 </script>
 
 <template>
-  <div
-    class="flex flex-col h-full bg-card rounded-lg border border-border shadow-sm"
-  >
+  <div class="flex flex-col min-w-0">
     <!-- Explorer Header -->
-    <div class="p-3 border-b border-border flex items-center justify-between">
-      <h3
-        class="font-medium text-sm text-foreground/80 flex items-center gap-1.5"
-      >
-        CDC EXPLORER
-      </h3>
-      <div class="flex items-center gap-1">
-        <button
-          class="p-1.5 hover:bg-muted rounded-md text-muted-foreground hover:text-foreground transition-colors"
+    <CardHeader class="panel-heading">
+      <div>
+        <CardTitle class="flex items-center gap-2">
+          {{ t('batch_download.documents') }}
+          <span
+            class="text-xs font-normal text-muted-foreground bg-muted rounded-md px-2 py-1"
+          >
+            {{ documentCount }} {{ t('batch_download.documents.count') }}
+          </span>
+        </CardTitle>
+        <CardDescription class="mt-2">
+          {{ t('batch_download.documents.hint') }}
+        </CardDescription>
+      </div>
+      <div class="flex items-center gap-2">
+        <Button
+          variant="outline"
+          class="workbench-button"
           :title="t('batch_download.new_folder')"
           @click="addFolder"
         >
           <FolderPlus class="h-4 w-4" />
-        </button>
-        <button
-          class="p-1.5 hover:bg-muted rounded-md text-muted-foreground hover:text-foreground transition-colors"
-          :title="t('batch_download.export_state')"
-          @click="emit('exportState')"
-        >
-          <Download class="h-4 w-4" />
-        </button>
-        <button
-          class="p-1.5 hover:bg-muted rounded-md text-muted-foreground hover:text-foreground transition-colors"
-          :title="t('batch_download.import_state')"
-          @click="emit('importState')"
-        >
-          <Upload class="h-4 w-4" />
-        </button>
-        <button
-          class="p-1.5 hover:bg-muted rounded-md text-muted-foreground hover:text-foreground text-[10px] font-semibold transition-colors"
-          title="Expand All"
-          @click="expandAll"
-        >
-          Expand
-        </button>
-        <button
-          class="p-1.5 hover:bg-muted rounded-md text-muted-foreground hover:text-foreground text-[10px] font-semibold transition-colors"
-          title="Collapse All"
-          @click="collapseAll"
-        >
-          Collapse
-        </button>
+          {{ t('batch_download.new_folder') }}
+        </Button>
+        <DropdownMenu>
+          <DropdownMenuTrigger as-child>
+            <Button
+              variant="ghost"
+              size="icon"
+              :aria-label="t('batch_download.more')"
+              :title="t('batch_download.more')"
+              data-testid="tree-more"
+            >
+              <MoreHorizontal class="size-5" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem @select="emit('importState')">
+              <Upload class="h-4 w-4" />
+              {{ t('batch_download.import_state') }}
+            </DropdownMenuItem>
+            <DropdownMenuItem @select="emit('exportState')">
+              <Download class="h-4 w-4" />
+              {{ t('batch_download.export_state') }}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
-    </div>
+    </CardHeader>
 
     <!-- Search Input -->
-    <div class="p-2 border-b border-border">
-      <div class="relative flex items-center">
+    <div
+      class="px-5 py-3 border-b border-border flex flex-wrap items-center gap-3"
+    >
+      <div class="relative flex items-center flex-1 min-w-40">
         <Search class="absolute left-2.5 h-3.5 w-3.5 text-muted-foreground" />
-        <input
+        <Input
           v-model="searchQuery"
           type="text"
           :placeholder="t('batch_download.search')"
-          class="w-full bg-muted/50 border border-input rounded-md pl-8 pr-3 py-1 text-xs focus:outline-none focus:ring-1 focus:ring-primary focus:bg-background transition-colors"
+          :aria-label="t('batch_download.search')"
+          class="workbench-input pl-8"
         />
+      </div>
+      <div class="flex gap-1">
+        <Button
+          variant="outline"
+          size="sm"
+          class="workbench-button"
+          @click="expandAll"
+        >
+          {{ t('batch_download.expand') }}
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          class="workbench-button"
+          @click="collapseAll"
+        >
+          {{ t('batch_download.collapse') }}
+        </Button>
       </div>
     </div>
 
     <!-- Tree Content -->
-    <div class="flex-1 overflow-y-auto p-2">
+    <div
+      class="flex-1 overflow-y-auto p-3 min-h-80 max-h-[600px]"
+      role="tree"
+      :aria-label="t('batch_download.documents')"
+    >
       <!-- Root Node Details -->
       <div
         :class="
           cn(
-            'group flex items-center justify-between py-1.5 px-2 rounded-md cursor-pointer text-sm font-medium transition-colors border border-transparent',
+            'group flex items-center justify-between py-2.5 px-2 rounded-lg cursor-pointer text-sm font-medium transition-colors border border-transparent',
             selectedNodeId === 'root'
-              ? 'bg-primary/10 text-primary dark:bg-primary/20'
-              : 'hover:bg-muted text-foreground/80 hover:text-foreground',
+              ? 'bg-accent text-accent-foreground'
+              : 'hover:bg-muted text-foreground',
             dragOverNodeId === 'root' &&
               'bg-primary/20 border-dashed border-primary/50',
           )
         "
+        role="treeitem"
+        tabindex="0"
+        :aria-selected="selectedNodeId === 'root'"
+        :aria-expanded="expandedIds.has('root')"
+        @keydown.enter.self.prevent="handleSelect(rootNode)"
+        @keydown.space.self.prevent="handleToggleExpand('root')"
         @click="handleSelect(rootNode)"
         @dragover.prevent="handleDragOver($event, rootNode)"
         @dragenter.prevent="handleDragOver($event, rootNode)"
@@ -443,8 +494,19 @@ provide(DragDropKey, {
         @drop="handleDrop($event, rootNode)"
       >
         <div class="flex items-center gap-1.5">
-          <span
-            class="p-0.5 hover:bg-muted-foreground/10 rounded transition-colors"
+          <Button
+            variant="ghost"
+            size="icon"
+            class="workbench-icon-button"
+            :aria-label="
+              t(
+                expandedIds.has('root')
+                  ? 'batch_download.collapse'
+                  : 'batch_download.expand',
+              ) +
+              ': ' +
+              t('batch_download.root_folder')
+            "
             @click.stop="handleToggleExpand('root')"
           >
             <ChevronDown
@@ -452,12 +514,12 @@ provide(DragDropKey, {
               class="h-3.5 w-3.5 text-muted-foreground"
             />
             <ChevronRight v-else class="h-3.5 w-3.5 text-muted-foreground" />
-          </span>
+          </Button>
           <FolderOpen
             v-if="expandedIds.has('root')"
-            class="h-4.5 w-4.5 text-blue-500 flex-shrink-0"
+            class="h-4.5 w-4.5 text-primary flex-shrink-0"
           />
-          <Folder v-else class="h-4.5 w-4.5 text-blue-500 flex-shrink-0" />
+          <Folder v-else class="h-4.5 w-4.5 text-primary flex-shrink-0" />
           <span class="truncate">{{ t('batch_download.root_folder') }}</span>
         </div>
       </div>
@@ -484,9 +546,42 @@ provide(DragDropKey, {
       </div>
       <div
         v-else-if="filteredRootNode.children.length === 0"
-        class="text-xs text-muted-foreground text-center py-8 px-4"
+        class="text-center py-12 px-4 flex flex-col items-center"
       >
-        {{ t('batch_download.no_files') }}
+        <div class="p-4 rounded-2xl bg-muted text-primary mb-4">
+          <FileText class="h-7 w-7" />
+        </div>
+        <h3 class="font-semibold text-sm">
+          {{
+            t(
+              searchQuery
+                ? 'batch_download.search.empty'
+                : 'batch_download.empty.title',
+            )
+          }}
+        </h3>
+        <p
+          v-if="!searchQuery"
+          class="text-xs text-muted-foreground mt-2 max-w-80 leading-relaxed"
+        >
+          {{ t('batch_download.empty.desc') }}
+        </p>
+        <Button
+          variant="outline"
+          v-if="searchQuery"
+          class="workbench-button mt-5"
+          @click="searchQuery = ''"
+        >
+          {{ t('batch_download.search.clear') }}
+        </Button>
+        <Button
+          variant="outline"
+          v-else
+          class="workbench-button mt-5"
+          @click="emit('addDocuments')"
+        >
+          {{ t('batch_download.empty.add') }}
+        </Button>
       </div>
     </div>
   </div>
