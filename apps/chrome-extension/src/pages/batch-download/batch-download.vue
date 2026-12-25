@@ -5,14 +5,15 @@ import {
   FolderDown,
   Play,
   Pause,
-  ArrowLeft,
   Terminal,
   RotateCcw,
-  Sparkles,
+  ChevronRight,
+  Check,
 } from 'lucide-vue-next'
 import { useInitLocale } from '../shared/i18n'
 import { useInitTheme } from '../shared/theme'
 import FileTree from './components/FileTree.vue'
+import WikiRefreshCard from './components/WikiRefreshCard.vue'
 import type {
   TreeNode,
   FolderNode,
@@ -20,6 +21,8 @@ import type {
 } from './components/FileTreeNode.vue'
 import { fs, configure } from '@zip.js/zip.js'
 import { cn, safeNormalizeFileName } from '@/lib/utils'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardFooter } from '@/components/ui/card'
 
 configure({ useWebWorkers: false })
 
@@ -335,13 +338,21 @@ const collectFileNodes = (node: TreeNode): FileNode[] => {
 }
 
 // Computed values for progress and state checks
-const totalCount = computed(() => collectFileNodes(rootNode.value).length)
-const successCount = computed(
+const fileStats = computed(() => {
+  const files = collectFileNodes(rootNode.value)
+  return {
+    total: files.length,
+    success: files.filter(f => f.status === 'success').length,
+    failed: files.filter(f => f.status === 'failed').length,
+    skipped: files.filter(f => f.status === 'skipped').length,
+    hasStatuses: files.some(f => f.status && f.status !== 'pending'),
+  }
+})
+const totalCount = computed(() => fileStats.value.total)
+const hasStatuses = computed(() => fileStats.value.hasStatuses)
+const processedCount = computed(
   () =>
-    collectFileNodes(rootNode.value).filter(f => f.status === 'success').length,
-)
-const hasStatuses = computed(() =>
-  collectFileNodes(rootNode.value).some(f => f.status !== 'pending'),
+    fileStats.value.success + fileStats.value.failed + fileStats.value.skipped,
 )
 
 // Recursive zip path mapping helper
@@ -672,8 +683,29 @@ const packageZip = async () => {
   }
 }
 
+// Optional: rebuild the tree from a Feishu wiki before a run
+const wikiRefreshCard = ref<InstanceType<typeof WikiRefreshCard> | null>(null)
+const preparingRun = ref(false)
+
+const applyRefreshedTree = (tree: FolderNode) => {
+  if (exporting.value) return
+  rootNode.value = tree
+  selectedNodeId.value = 'root'
+}
+
 // Actions from control panel
 const startBatchDownload = async () => {
+  if (preparingRun.value || exporting.value) return
+  // Clear first so a refresh's log lines stay visible for this run.
+  clearLogs()
+  preparingRun.value = true
+  try {
+    const proceed = (await wikiRefreshCard.value?.prepareRun()) ?? true
+    if (!proceed) return
+  } finally {
+    preparingRun.value = false
+  }
+
   const files = collectFileNodes(rootNode.value)
   if (files.length === 0) {
     addLog(
@@ -701,7 +733,6 @@ const startBatchDownload = async () => {
 
   exporting.value = true
   isPaused.value = false
-  clearLogs()
   addLog('Starting batch download process...', 'info')
 
   processNext()
@@ -888,268 +919,310 @@ const handleImportFileChange = (event: Event) => {
 </script>
 
 <template>
-  <div
-    class="w-full min-h-screen bg-background text-foreground flex flex-col antialiased"
-  >
-    <!-- Header -->
-    <header
-      class="border-b border-border bg-card/60 backdrop-blur-md sticky top-0 z-50 px-6 py-4 flex items-center justify-between"
-    >
-      <div class="flex items-center gap-3">
-        <a
-          href="#"
-          class="p-2 hover:bg-muted rounded-lg transition-colors border border-border"
-          @click.prevent="handleOpenOptionsPage"
-        >
-          <ArrowLeft class="h-4 w-4" />
-        </a>
-        <div class="flex items-center gap-2">
-          <img class="w-6" src="/logo.svg" />
+  <div class="min-h-screen bg-background text-foreground text-sm antialiased">
+    <header class="workbench-header">
+      <div class="flex items-center gap-3 min-w-0">
+        <img class="w-8 h-8" src="/logo.svg" alt="" />
+        <div>
           <h1 class="text-lg font-semibold tracking-tight">
             {{ t('batch_download.title') }}
           </h1>
+          <p class="text-xs text-muted-foreground">
+            {{ t('batch_download.subtitle') }}
+          </p>
         </div>
       </div>
-      <div class="flex items-center gap-2">
-        <button
-          class="p-2 hover:bg-muted rounded-lg transition-colors border border-border"
-          @click="handleOpenOptionsPage"
-        >
-          <Settings class="h-4 w-4" />
-        </button>
-      </div>
+      <Button
+        variant="outline"
+        class="workbench-button"
+        @click="handleOpenOptionsPage"
+      >
+        <Settings class="h-4 w-4" />
+        {{ t('settings') }}
+      </Button>
     </header>
 
-    <!-- Main Container -->
-    <main
-      class="flex-1 max-w-[1600px] w-full mx-auto px-6 py-6 grid grid-cols-12 gap-6 min-h-[calc(100vh-73px)]"
-    >
-      <!-- Left Panel: VSCode Explorer Tree -->
-      <section
-        class="col-span-12 lg:col-span-4 flex flex-col h-[calc(100vh-120px)]"
-      >
-        <FileTree
-          v-model:rootNode="rootNode"
-          v-model:selectedNodeId="selectedNodeId"
-          class="flex-1"
-          @retry="handleRetryFile"
-          @skip="handleSkipFile"
-          @export-state="handleExportState"
-          @import-state="handleImportState"
-        />
-      </section>
-
-      <!-- Right Panel: Operations -->
-      <section
-        class="col-span-12 lg:col-span-8 flex flex-col gap-6 h-[calc(100vh-120px)]"
-      >
-        <!-- Actions Card -->
-        <div
-          class="bg-card rounded-lg border border-border p-6 shadow-sm flex flex-col gap-6"
-        >
-          <div class="flex items-center justify-between">
-            <h2 class="font-semibold text-base flex items-center gap-2">
-              <Sparkles class="h-4 w-4 text-primary" />
-              Controls & Actions
-            </h2>
+    <main class="workbench">
+      <ol class="workflow-guide" :aria-label="t('batch_download.workflow')">
+        <li>
+          <span :class="cn('step-number', totalCount === 0 && 'current')">
+            <Check v-if="totalCount > 0" class="h-4 w-4" />
+            <template v-else>1</template>
+          </span>
+          <div>
+            <p class="font-semibold">{{ t('batch_download.step.add') }}</p>
+            <p class="step-description text-xs text-muted-foreground">
+              {{ t('batch_download.step.add.desc') }}
+            </p>
           </div>
+        </li>
+        <li>
+          <span
+            :class="
+              cn('step-number', totalCount > 0 && !exporting && 'current')
+            "
+            >2</span
+          >
+          <div>
+            <p class="font-semibold">{{ t('batch_download.step.review') }}</p>
+            <p class="step-description text-xs text-muted-foreground">
+              {{ t('batch_download.step.review.desc') }}
+            </p>
+          </div>
+        </li>
+        <li>
+          <span :class="cn('step-number', exporting && 'current')">3</span>
+          <div>
+            <p class="font-semibold">{{ t('batch_download.step.export') }}</p>
+            <p class="step-description text-xs text-muted-foreground">
+              {{ t('batch_download.step.export.desc') }}
+            </p>
+          </div>
+        </li>
+      </ol>
 
-          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <!-- Capture Button Card -->
-            <div
-              :class="
-                cn(
-                  'border rounded-lg p-5 flex flex-col justify-between transition-all duration-200',
-                  manualCaptureActive
-                    ? 'border-emerald-500 bg-emerald-500/5 dark:bg-emerald-500/10 shadow-[0_0_15px_rgba(16,185,129,0.05)]'
-                    : 'border-border bg-muted/20 hover:bg-muted/40',
-                )
-              "
-            >
-              <div>
-                <h3 class="font-medium text-sm flex items-center gap-1.5">
-                  <span
-                    v-if="manualCaptureActive"
-                    class="relative flex h-2 w-2"
-                  >
-                    <span
-                      class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"
-                    ></span>
-                    <span
-                      class="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"
-                    ></span>
-                  </span>
-                  {{ t('batch_download.manual_capture') }}
-                </h3>
-                <p class="text-xs text-muted-foreground mt-1.5 leading-relaxed">
-                  {{ t('batch_download.manual_capture.desc') }}
-                </p>
-              </div>
-
-              <div class="mt-4 flex items-center justify-between gap-4">
-                <span class="text-xs text-muted-foreground">
-                  Status:
-                  <span
-                    :class="
-                      manualCaptureActive
-                        ? 'text-emerald-600 font-semibold'
-                        : 'text-foreground/60'
-                    "
-                  >
-                    {{
-                      manualCaptureActive
-                        ? t('batch_download.manual_capture.active')
-                        : 'Idle'
-                    }}
-                  </span>
-                </span>
-                <button
-                  :class="
-                    cn(
-                      'px-4 py-2 rounded-md font-medium text-xs flex items-center gap-1.5 transition-colors cursor-pointer',
-                      manualCaptureActive
-                        ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm'
-                        : 'bg-primary text-primary-foreground hover:bg-primary/95',
-                    )
-                  "
-                  @click="toggleManualCapture"
-                >
-                  <Pause v-if="manualCaptureActive" class="h-3.5 w-3.5" />
-                  <Play v-else class="h-3.5 w-3.5" />
-                  {{ manualCaptureActive ? 'Stop Capture' : 'Start Capture' }}
-                </button>
-              </div>
+      <div class="workbench-grid">
+        <Card
+          class="workbench-panel gap-0 py-0"
+          role="region"
+          :aria-label="t('batch_download.step.add')"
+        >
+          <WikiRefreshCard
+            ref="wikiRefreshCard"
+            :tree="rootNode"
+            :busy="exporting"
+            :has-result="id => downloadResults.has(id)"
+            @apply="applyRefreshedTree"
+            @log="addLog"
+          />
+          <CardContent class="py-6 border-t border-border">
+            <div class="flex items-center justify-between gap-3">
+              <h3 class="font-semibold text-sm">
+                {{ t('batch_download.manual_capture') }}
+              </h3>
+              <span
+                v-if="manualCaptureActive"
+                class="status-success text-emerald-700 dark:text-emerald-400 text-xs font-medium"
+              >
+                {{ t('batch_download.manual_capture.active') }}
+              </span>
+              <span v-else class="text-xs text-muted-foreground">{{
+                t('batch_download.idle')
+              }}</span>
             </div>
-
-            <!-- Export Button Card -->
-            <div
-              class="border border-border rounded-lg p-5 bg-muted/20 hover:bg-muted/40 flex flex-col justify-between transition-all duration-200"
+            <p class="text-xs text-muted-foreground mt-2 leading-relaxed">
+              {{ t('batch_download.manual_capture.desc') }}
+            </p>
+            <Button
+              variant="outline"
+              class="workbench-button mt-3"
+              :aria-pressed="manualCaptureActive"
+              @click="toggleManualCapture"
             >
-              <div>
-                <h3 class="font-medium text-sm flex items-center gap-1.5">
-                  <FolderDown class="h-4.5 w-4.5 text-blue-500" />
+              <Pause v-if="manualCaptureActive" class="h-4 w-4" />
+              <Play v-else class="h-4 w-4" />
+              {{
+                t(
+                  manualCaptureActive
+                    ? 'batch_download.capture.stop'
+                    : 'batch_download.capture.start',
+                )
+              }}
+            </Button>
+          </CardContent>
+        </Card>
+
+        <Card
+          class="workbench-panel review-panel gap-0 py-0"
+          role="region"
+          :aria-label="t('batch_download.step.review')"
+        >
+          <FileTree
+            v-model:rootNode="rootNode"
+            v-model:selectedNodeId="selectedNodeId"
+            class="flex-1"
+            @retry="handleRetryFile"
+            @skip="handleSkipFile"
+            @export-state="handleExportState"
+            @import-state="handleImportState"
+            @add-documents="wikiRefreshCard?.focusUrl()"
+          />
+          <CardFooter class="export-toolbar flex-col items-stretch">
+            <div class="flex flex-wrap items-center justify-between gap-4">
+              <div class="min-w-0">
+                <h2 class="font-semibold text-sm flex items-center gap-2">
+                  <FolderDown class="h-4 w-4 text-primary" />
                   {{ t('batch_download.download_export') }}
-                </h3>
-                <p class="text-xs text-muted-foreground mt-1.5 leading-relaxed">
-                  Extracts Markdown and downloads resources for all listed
-                  pages, packaging them in the structured ZIP format.
+                </h2>
+                <p class="text-xs text-muted-foreground mt-1">
+                  {{
+                    totalCount === 0
+                      ? t('batch_download.export.empty')
+                      : t('batch_download.export.desc')
+                  }}
                 </p>
               </div>
-
-              <div class="mt-4 flex items-center justify-between gap-4">
-                <span class="text-xs text-muted-foreground">
-                  Progress: {{ successCount }} / {{ totalCount }}
-                </span>
-
-                <div class="flex items-center gap-2">
-                  <!-- Reset Button -->
-                  <button
-                    v-if="!exporting && hasStatuses"
-                    class="bg-muted hover:bg-muted/80 text-foreground border border-border px-3 py-2 rounded-md font-medium text-xs flex items-center gap-1.5 transition-colors cursor-pointer shadow-sm"
+              <div class="flex flex-wrap items-center gap-2">
+                <template v-if="!exporting">
+                  <Button
+                    variant="outline"
+                    v-if="hasStatuses"
+                    class="workbench-button"
+                    :disabled="preparingRun"
                     @click="resetAllStatuses"
                   >
-                    Reset
-                  </button>
-
-                  <!-- Main Action Buttons -->
-                  <template v-if="!exporting">
-                    <button
-                      class="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-md font-medium text-xs flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shadow-sm"
-                      :disabled="totalCount === 0"
-                      @click="startBatchDownload"
-                    >
-                      <FolderDown class="h-3.5 w-3.5" />
-                      {{ hasStatuses ? 'Resume Export' : 'Export ZIP' }}
-                    </button>
-                  </template>
-
-                  <template v-else>
-                    <!-- Pause Button -->
-                    <button
-                      v-if="!isPaused"
-                      class="bg-amber-600 hover:bg-amber-700 text-white px-4 py-2 rounded-md font-medium text-xs flex items-center gap-1.5 transition-colors cursor-pointer shadow-sm"
-                      @click="pauseBatchDownload"
-                    >
-                      <Pause class="h-3.5 w-3.5" />
-                      Pause
-                    </button>
-
-                    <!-- Resume & Stop/Package Buttons -->
-                    <template v-else>
-                      <button
-                        class="bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-2 rounded-md font-medium text-xs flex items-center gap-1.5 transition-colors cursor-pointer shadow-sm"
-                        @click="resumeBatchDownload"
-                      >
-                        <Play class="h-3.5 w-3.5" />
-                        Resume
-                      </button>
-                      <button
-                        class="bg-blue-600 hover:bg-blue-700 text-white px-3 py-2 rounded-md font-medium text-xs flex items-center gap-1.5 transition-colors cursor-pointer shadow-sm"
-                        @click="stopAndPackage"
-                      >
-                        <FolderDown class="h-3.5 w-3.5" />
-                        Package
-                      </button>
-                    </template>
-                  </template>
-                </div>
+                    <RotateCcw class="h-4 w-4" />
+                    {{ t('batch_download.reset') }}
+                  </Button>
+                  <Button
+                    size="lg"
+                    class="workbench-button"
+                    :disabled="totalCount === 0 || preparingRun"
+                    @click="startBatchDownload"
+                  >
+                    <FolderDown class="h-4 w-4" />
+                    {{
+                      t(
+                        preparingRun
+                          ? 'batch_download.preparing'
+                          : hasStatuses
+                            ? 'batch_download.export.resume'
+                            : 'batch_download.export.zip',
+                      )
+                    }}
+                  </Button>
+                </template>
+                <Button
+                  variant="outline"
+                  v-else-if="!isPaused"
+                  class="workbench-button"
+                  @click="pauseBatchDownload"
+                >
+                  <Pause class="h-4 w-4" />
+                  {{ t('batch_download.pause') }}
+                </Button>
+                <template v-else>
+                  <Button
+                    variant="outline"
+                    class="workbench-button"
+                    @click="resumeBatchDownload"
+                  >
+                    <Play class="h-4 w-4" />
+                    {{ t('batch_download.resume') }}
+                  </Button>
+                  <Button
+                    size="lg"
+                    class="workbench-button"
+                    @click="stopAndPackage"
+                  >
+                    <FolderDown class="h-4 w-4" />
+                    {{ t('batch_download.package') }}
+                  </Button>
+                </template>
               </div>
             </div>
-          </div>
-        </div>
-
-        <!-- Terminal Console Logs Card -->
-        <div
-          class="flex-1 bg-card rounded-lg border border-border shadow-sm flex flex-col overflow-hidden min-h-[300px]"
-        >
-          <!-- Logs Header -->
-          <div
-            class="p-4 border-b border-border flex items-center justify-between"
-          >
-            <h2 class="font-semibold text-sm flex items-center gap-2">
-              <Terminal class="h-4 w-4 text-muted-foreground" />
-              Process Log & Output
-            </h2>
-            <button
-              class="p-1 hover:bg-muted rounded text-muted-foreground hover:text-foreground transition-colors"
-              title="Clear Logs"
-              @click="clearLogs"
+            <div
+              v-if="hasStatuses || exporting"
+              class="mt-4"
+              aria-live="polite"
             >
-              <RotateCcw class="h-3.5 w-3.5" />
-            </button>
-          </div>
-
-          <!-- Logs Body -->
-          <div
-            class="flex-1 bg-black/90 p-4 font-mono text-[11px] leading-normal overflow-y-auto max-h-[450px]"
-          >
-            <div v-if="logs.length === 0" class="text-zinc-500 italic">
-              No logs recorded. Select a command or start links capture.
+              <div class="flex flex-wrap gap-x-4 gap-y-1 text-xs">
+                <span class="text-muted-foreground">
+                  {{
+                    t(
+                      isPaused
+                        ? 'batch_download.paused'
+                        : 'batch_download.progress',
+                    )
+                  }}
+                  {{ processedCount }} / {{ totalCount }}
+                </span>
+                <span
+                  class="status-success text-emerald-700 dark:text-emerald-400"
+                  >{{ t('batch_download.status.success') }}
+                  {{ fileStats.success }}</span
+                >
+                <span
+                  v-if="fileStats.failed"
+                  class="status-error text-destructive-foreground"
+                  >{{ t('batch_download.status.failed') }}
+                  {{ fileStats.failed }}</span
+                >
+                <span v-if="fileStats.skipped" class="text-muted-foreground"
+                  >{{ t('batch_download.status.skipped') }}
+                  {{ fileStats.skipped }}</span
+                >
+              </div>
+              <div
+                class="progress-track"
+                role="progressbar"
+                :aria-label="t('batch_download.progress')"
+                :aria-valuenow="processedCount"
+                :aria-valuemin="0"
+                :aria-valuemax="totalCount"
+              >
+                <div
+                  :style="{
+                    width: `${totalCount ? (processedCount / totalCount) * 100 : 0}%`,
+                  }"
+                ></div>
+              </div>
             </div>
+          </CardFooter>
+        </Card>
+      </div>
+
+      <Card class="workbench-panel gap-0 py-0 mt-6 overflow-hidden">
+        <details class="workbench-logs" data-testid="process-logs">
+          <summary>
+            <ChevronRight class="logs-chevron h-4 w-4 text-muted-foreground" />
+            <Terminal class="h-4 w-4 text-muted-foreground" />
+            <span class="font-medium">{{ t('batch_download.logs') }}</span>
+            <span class="text-xs text-muted-foreground">{{ logs.length }}</span>
+            <span class="ml-auto text-xs text-muted-foreground">{{
+              t('batch_download.logs.hint')
+            }}</span>
+          </summary>
+          <div class="log-output font-mono">
+            <div class="flex justify-end mb-2">
+              <Button
+                variant="outline"
+                class="workbench-button"
+                @click="clearLogs"
+              >
+                <RotateCcw class="h-3.5 w-3.5" />
+                {{ t('batch_download.logs.clear') }}
+              </Button>
+            </div>
+            <p v-if="logs.length === 0" class="text-muted-foreground">
+              {{ t('batch_download.logs.empty') }}
+            </p>
             <div
               v-for="(log, idx) in logs"
               :key="idx"
-              class="mb-1 flex items-start gap-2"
+              class="mb-1 flex items-start gap-3"
             >
-              <span class="text-zinc-500 flex-shrink-0 select-none"
+              <span class="text-muted-foreground flex-shrink-0 select-none"
                 >[{{ log.time }}]</span
               >
               <span
                 :class="
                   cn('break-all', {
-                    'text-zinc-300': log.type === 'info',
-                    'text-emerald-400': log.type === 'success',
-                    'text-amber-400': log.type === 'warn',
-                    'text-rose-400 font-bold': log.type === 'error',
+                    'text-foreground': log.type === 'info',
+                    'status-success text-emerald-700 dark:text-emerald-400':
+                      log.type === 'success',
+                    'status-warning text-amber-800 dark:text-amber-300':
+                      log.type === 'warn',
+                    'status-error text-destructive-foreground':
+                      log.type === 'error',
                   })
                 "
+                >{{ log.message }}</span
               >
-                {{ log.message }}
-              </span>
             </div>
           </div>
-        </div>
-      </section>
+        </details>
+      </Card>
     </main>
     <input
       ref="importFileInput"

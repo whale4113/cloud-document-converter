@@ -51,6 +51,11 @@ import {
   RotateCcw,
 } from 'lucide-vue-next'
 import { cn } from '@/lib/utils'
+import { useI18n } from 'vue-i18n'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+
+const { t } = useI18n()
 
 const props = defineProps<{
   node: TreeNode
@@ -78,15 +83,18 @@ const dragDropCtx = inject(DragDropKey, null)
 // Rename state
 const isRenaming = ref(false)
 const renameValue = ref('')
-const renameInputRef = ref<HTMLInputElement | null>(null)
+const renameInputRef = ref<InstanceType<typeof Input> | null>(null)
 
 const startRename = (e: Event) => {
   e.stopPropagation()
   renameValue.value = props.node.name
   isRenaming.value = true
   nextTick(() => {
-    renameInputRef.value?.focus()
-    renameInputRef.value?.select()
+    const input: unknown = renameInputRef.value?.$el
+    if (input instanceof HTMLInputElement) {
+      input.focus()
+      input.select()
+    }
   })
 }
 
@@ -124,14 +132,23 @@ const handleToggleExpand = (e: Event) => {
       :style="{ paddingLeft: `${depth * 12 + 6}px` }"
       :class="
         cn(
-          'group flex items-center justify-between py-1.5 px-2 rounded-md cursor-pointer text-sm transition-colors duration-150 border border-transparent',
+          'group flex items-center justify-between py-2 px-2 rounded-lg cursor-pointer text-sm transition-colors duration-150 border border-transparent',
           isSelected
-            ? 'bg-primary/10 text-primary dark:bg-primary/20 font-medium'
-            : 'hover:bg-muted text-foreground/80 hover:text-foreground',
+            ? 'bg-accent text-accent-foreground font-medium'
+            : 'hover:bg-muted text-foreground',
           dragDropCtx?.draggedNodeId.value === node.id && 'opacity-40',
           dragDropCtx?.dragOverNodeId.value === node.id &&
             'bg-primary/20 border-dashed border-primary/50',
         )
+      "
+      role="treeitem"
+      tabindex="0"
+      :aria-level="depth + 1"
+      :aria-selected="isSelected"
+      :aria-expanded="isFolder ? isExpanded : undefined"
+      @keydown.enter.self.prevent="handleSelect"
+      @keydown.space.self.prevent="
+        isFolder ? emit('toggleExpand', node.id) : handleSelect()
       "
       :draggable="!isRenaming"
       @dragstart="dragDropCtx?.onDragStart($event, node)"
@@ -144,9 +161,18 @@ const handleToggleExpand = (e: Event) => {
     >
       <div class="flex items-center gap-1.5 min-w-0 flex-1">
         <!-- Chevron -->
-        <span
+        <Button
+          variant="ghost"
+          size="icon"
           v-if="isFolder"
-          class="p-0.5 hover:bg-muted-foreground/10 rounded transition-colors"
+          class="workbench-icon-button"
+          :aria-label="
+            t(
+              isExpanded ? 'batch_download.collapse' : 'batch_download.expand',
+            ) +
+            ': ' +
+            node.name
+          "
           @click="handleToggleExpand"
         >
           <ChevronDown
@@ -154,44 +180,54 @@ const handleToggleExpand = (e: Event) => {
             class="h-3.5 w-3.5 text-muted-foreground"
           />
           <ChevronRight v-else class="h-3.5 w-3.5 text-muted-foreground" />
-        </span>
-        <span v-else class="w-4.5"></span>
+        </Button>
+        <span v-else class="w-9 shrink-0"></span>
 
         <!-- Icon -->
         <FolderOpen
           v-if="isFolder && isExpanded"
-          class="h-4.5 w-4.5 text-blue-500 flex-shrink-0"
+          class="h-4.5 w-4.5 text-primary flex-shrink-0"
         />
         <Folder
           v-else-if="isFolder"
-          class="h-4.5 w-4.5 text-blue-500 flex-shrink-0"
+          class="h-4.5 w-4.5 text-primary flex-shrink-0"
         />
-        <FileText v-else class="h-4.5 w-4.5 text-emerald-500 flex-shrink-0" />
+        <FileText
+          v-else
+          class="h-4.5 w-4.5 text-muted-foreground flex-shrink-0"
+        />
 
         <!-- Title / Input -->
         <div v-if="isRenaming" class="flex items-center gap-1 min-w-0 flex-1">
-          <input
+          <Input
             ref="renameInputRef"
             v-model="renameValue"
-            class="w-full bg-background border border-input rounded px-1.5 py-0.5 text-xs focus:outline-none focus:ring-1 focus:ring-primary"
+            :aria-label="t('batch_download.rename')"
+            class="h-8 text-xs"
             @keydown.enter="saveRename"
             @keydown.esc="cancelRename"
             @click.stop
           />
-          <button
-            class="p-0.5 hover:bg-muted rounded text-emerald-600"
+          <Button
+            variant="ghost"
+            size="icon"
+            class="workbench-icon-button status-success text-emerald-700 dark:text-emerald-400"
+            :aria-label="t('save')"
             @click.stop="saveRename"
           >
             <Check class="h-3.5 w-3.5" />
-          </button>
-          <button
-            class="p-0.5 hover:bg-muted rounded text-destructive"
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            class="workbench-icon-button status-error text-destructive-foreground"
+            :aria-label="t('batch_download.refresh.cancel')"
             @click.stop="cancelRename"
           >
             <X class="h-3.5 w-3.5" />
-          </button>
+          </Button>
         </div>
-        <span v-else class="truncate min-w-0 pr-2">
+        <span v-else class="truncate min-w-0 pr-2" :title="node.name">
           {{ node.name }}
         </span>
 
@@ -199,38 +235,43 @@ const handleToggleExpand = (e: Event) => {
         <template v-if="!isFolder && !isRenaming">
           <span
             v-if="(node as FileNode).status === 'loading'"
-            class="flex items-center gap-1.5 text-[10px] text-primary/70"
+            class="flex items-center gap-1.5 text-xs text-primary"
+            :title="t('batch_download.status.loading')"
           >
             <Loader2 class="h-3 w-3 animate-spin" />
             <span v-if="(node as FileNode).progress !== undefined">
               {{ Math.floor(((node as FileNode).progress ?? 0) * 100) }}%
             </span>
-            <button
-              class="ml-1 p-0.5 hover:bg-destructive/10 text-destructive rounded transition-colors cursor-pointer"
-              title="Skip"
+            <Button
+              variant="ghost"
+              size="icon"
+              class="ml-1 size-6 text-destructive-foreground"
+              :title="t('batch_download.skip')"
+              :aria-label="t('batch_download.skip')"
               @click.stop="emit('skip', node as FileNode)"
             >
               <X class="h-3 w-3" />
-            </button>
+            </Button>
           </span>
           <span
             v-else-if="(node as FileNode).status === 'success'"
-            class="text-[10px] bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 px-1 rounded"
+            class="text-xs status-success text-emerald-700 dark:text-emerald-400 px-1 rounded"
+            :title="t('batch_download.status.success')"
           >
             ✓
           </span>
           <span
             v-else-if="(node as FileNode).status === 'failed'"
-            class="text-[10px] bg-destructive/10 text-destructive px-1 rounded"
+            class="text-xs status-error text-destructive-foreground px-1 rounded"
             :title="(node as FileNode).error"
           >
             ✗
           </span>
           <span
             v-else-if="(node as FileNode).status === 'skipped'"
-            class="text-[10px] bg-muted text-muted-foreground px-1 rounded"
+            class="text-xs bg-muted text-muted-foreground px-1 rounded"
           >
-            Skipped
+            {{ t('batch_download.status.skipped') }}
           </span>
         </template>
       </div>
@@ -238,57 +279,70 @@ const handleToggleExpand = (e: Event) => {
       <!-- Action Buttons (Visible on Hover) -->
       <div
         v-if="!isRenaming"
-        class="hidden group-hover:flex items-center gap-1 flex-shrink-0"
+        class="tree-actions items-center gap-0.5 flex-shrink-0"
       >
         <!-- Skip Action -->
-        <button
+        <Button
+          variant="ghost"
+          size="icon"
           v-if="
             !isFolder &&
             ((node as FileNode).status === 'pending' ||
               (node as FileNode).status === 'loading')
           "
-          class="p-1 hover:bg-muted-foreground/15 rounded text-muted-foreground hover:text-foreground transition-colors"
-          title="Skip"
+          class="workbench-icon-button text-muted-foreground"
+          :title="t('batch_download.skip')"
+          :aria-label="t('batch_download.skip')"
           @click.stop="emit('skip', node as FileNode)"
         >
           <SkipForward class="h-3.5 w-3.5" />
-        </button>
+        </Button>
 
         <!-- Retry Action -->
-        <button
+        <Button
+          variant="ghost"
+          size="icon"
           v-if="
             !isFolder &&
             ((node as FileNode).status === 'success' ||
               (node as FileNode).status === 'failed' ||
               (node as FileNode).status === 'skipped')
           "
-          class="p-1 hover:bg-muted-foreground/15 rounded text-muted-foreground hover:text-foreground transition-colors"
-          title="Retry"
+          class="workbench-icon-button text-muted-foreground"
+          :title="t('batch_download.retry')"
+          :aria-label="t('batch_download.retry')"
           @click.stop="emit('retry', node as FileNode)"
         >
           <RotateCcw class="h-3.5 w-3.5" />
-        </button>
+        </Button>
 
-        <button
-          class="p-1 hover:bg-muted-foreground/15 rounded text-muted-foreground hover:text-foreground transition-colors"
-          title="Rename"
+        <Button
+          variant="ghost"
+          size="icon"
+          class="workbench-icon-button text-muted-foreground"
+          :title="t('batch_download.rename')"
+          :aria-label="t('batch_download.rename')"
           @click="startRename"
         >
           <Edit2 class="h-3.5 w-3.5" />
-        </button>
-        <button
-          class="p-1 hover:bg-destructive/10 rounded text-muted-foreground hover:text-destructive transition-colors"
-          title="Delete"
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon"
+          class="workbench-icon-button text-muted-foreground hover:text-destructive-foreground"
+          :title="t('batch_download.delete')"
+          :aria-label="t('batch_download.delete')"
           @click.stop="emit('delete', node)"
         >
           <Trash2 class="h-3.5 w-3.5" />
-        </button>
+        </Button>
       </div>
     </div>
 
     <!-- Children Nodes -->
     <div
       v-if="isFolder && isExpanded && (node as FolderNode).children.length > 0"
+      role="group"
     >
       <FileTreeNode
         v-for="child in (node as FolderNode).children"
