@@ -674,7 +674,12 @@ const packageZip = async () => {
 
   try {
     const zipFs = new fs.FS()
-    const zipEntries = getZipEntries(rootNode.value, '', downloadResults.value)
+    const zipEntries = getZipEntries(
+      rootNode.value,
+      '',
+      downloadResults.value,
+      autoWikiDownload.value,
+    )
     if (zipEntries.length === 0) {
       addLog('All pages are empty; there is nothing to export.', 'warn')
       return

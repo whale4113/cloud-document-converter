@@ -87,4 +87,33 @@ describe('getZipEntries', () => {
       getZipEntries(tree, '', results).map(entry => entry.zipPath),
     ).toEqual(['A/B.md', 'A/images/p.png'])
   })
+
+  it('adds relative links for downloaded Wiki children, including empty parents', () => {
+    const results = new Map<string, ExtractionResult>([
+      ['a:file', { title: 'A', files: [] }],
+      ['b:file', result('B', 'B text')],
+      ['c:file', { title: 'C', files: [] }],
+      ['d:file', result('D', 'D text')],
+    ])
+
+    const entries = getZipEntries(tree, '', results, true)
+    expect(entries.find(entry => entry.zipPath === 'A/A.md')?.content).toBe(
+      '## 子页面\n\n- [B](B.md)\n- [C](C/C.md)\n',
+    )
+    expect(entries.find(entry => entry.zipPath === 'A/C/C.md')?.content).toBe(
+      '## 子页面\n\n- [D](D.md)\n',
+    )
+  })
+
+  it('preserves parent text and omits links to failed Wiki children', () => {
+    const results = new Map<string, ExtractionResult>([
+      ['a:file', result('A', 'A text')],
+      ['b:file', result('B', 'B text')],
+    ])
+
+    const entries = getZipEntries(tree, '', results, true)
+    expect(entries.find(entry => entry.zipPath === 'A/A.md')?.content).toBe(
+      'A text\n\n## 子页面\n\n- [B](B.md)\n',
+    )
+  })
 })
