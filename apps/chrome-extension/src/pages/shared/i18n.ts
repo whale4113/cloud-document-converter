@@ -47,6 +47,9 @@ export const i18n = createI18n({
       'download.method.showSaveFilePicker.description':
         'Shows a file picker that allows a user to save a file. Either by selecting an existing file, or entering a name for a new file.',
       'lark.docx.download': 'Download as Markdown',
+      'lark.docx.download_wiki_tree': 'Download page and subpages',
+      'lark.docx.wiki_required': 'Open a Feishu Wiki page first',
+      'lark.docx.wiki_discovery_failed': 'Could not read Wiki subpages',
       'lark.docx.copy': 'Copy as Markdown',
       'lark.docx.view': 'View as Markdown',
       'lark.docx.batch_download': 'Batch Download',
@@ -115,6 +118,9 @@ export const i18n = createI18n({
       'download.method.showSaveFilePicker.description':
         '显示一个文件选择器，允许用户保存文件。用户既可选择现有文件，也可输入新文件的名称。',
       'lark.docx.download': '下载为 Markdown',
+      'lark.docx.download_wiki_tree': '下载当前页及子页面',
+      'lark.docx.wiki_required': '请先打开飞书知识库页面',
+      'lark.docx.wiki_discovery_failed': '无法读取知识库子页面',
       'lark.docx.copy': '复制为 Markdown',
       'lark.docx.view': '查看为 Markdown',
       'lark.docx.batch_download': '批量下载',
